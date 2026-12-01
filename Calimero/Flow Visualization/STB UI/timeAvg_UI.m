@@ -130,6 +130,11 @@ classdef timeAvg_UI < handle
         % enclosed by the threshold contour, keeping vortex cores)
         unc_mask_bool;
         unc_mask_pct;
+        % Std mask: the same mask built from the time avg of the phase std
+        % of u instead of the uncertainty (trim_bounds.unc_mask_source =
+        % "std", see stb_mask_var), threshold std_mask_pct % of the
+        % freestream. Each source keeps its own threshold.
+        std_mask_pct;
         % Live Calculate Crop Box: points inside [ymin ymax zmin zmax]
         % (y/L from the mirror centreline y_cen, z/L unshifted, as in
         % flowField_UI's Crop Box) are left out of the force integrals
@@ -355,6 +360,10 @@ classdef timeAvg_UI < handle
             if obj.unc_mask_bool
                 obj.unc_mask_pct = 100 * obj.trim_bounds.unc_mask;
             end
+            if ~isfield(obj.trim_bounds, 'unc_mask_source')
+                obj.trim_bounds.unc_mask_source = "unc";
+            end
+            obj.std_mask_pct = 3;
             obj.set_unc_mask_bound();
             obj.crop_box_bool = false;
             % obj.crop_box = [-1.4 1.4 -3.5 -1.2];
@@ -480,7 +489,7 @@ classdef timeAvg_UI < handle
             sidebar_grid = uigridlayout(option_panel, [27, 1]);
             sidebar_grid.ColumnWidth = {'1x'};
             sidebar_grid.RowHeight = {30, 60, 30, 30, 30, 30, 30, 110, 30, 30, 30, 30, 30, 30, 30,...
-                                      30, 25, 30, 30, 30, 30, 30, 30, 30, 30, 277, 30};
+                                      30, 25, 30, 30, 30, 30, 30, 30, 30, 30, 306, 30};
             sidebar_grid.Padding = [10 10 10 10];
             sidebar_grid.RowSpacing = 6;
             if isprop(sidebar_grid, "Scrollable")
@@ -836,9 +845,9 @@ classdef timeAvg_UI < handle
             bounds_panel.Title = "Live Calc Bounds (y/L, z/L)";
             bounds_panel.TitlePosition = 'centertop';
 
-            bounds_grid = uigridlayout(bounds_panel, [8, 3]);
+            bounds_grid = uigridlayout(bounds_panel, [9, 3]);
             bounds_grid.ColumnWidth = {45, '1x', '1x'};
-            bounds_grid.RowHeight = {25, 25, 25, 25, 25, 25, 25, 25};
+            bounds_grid.RowHeight = {25, 25, 25, 25, 25, 25, 25, 25, 25};
             bounds_grid.Padding = [6 4 6 4];
             bounds_grid.RowSpacing = 4;
             bounds_grid.ColumnSpacing = 4;
@@ -864,44 +873,66 @@ classdef timeAvg_UI < handle
                     bounds_fields(end+1) = bound_field; %#ok<AGROW>
                 end
             end
-            % Uncertainty mask: threshold (% of freestream) and on/off
+            % Mask source: total uncertainty, or the time avg of the phase
+            % std of u (as flowField_UI's Std Contours); the threshold,
+            % on/off and mode below apply to whichever is picked
+            mask_src_label = uilabel(bounds_grid);
+            mask_src_label.Layout.Row = 4;
+            mask_src_label.Layout.Column = 1;
+            mask_src_label.Text = "mask";
+
+            mask_src_dropdown = uidropdown(bounds_grid);
+            mask_src_dropdown.Layout.Row = 4;
+            mask_src_dropdown.Layout.Column = [2 3];
+            mask_src_dropdown.Items = ["Uncertainty", "Std of u"];
+            mask_src_dropdown.ItemsData = ["unc", "std"];
+            mask_src_dropdown.Value = string(obj.trim_bounds.unc_mask_source);
+            mask_src_dropdown.Tooltip = "Field the mask is built from: the total uncertainty averaged over the wingbeat, " + ...
+                "or the std of u averaged over the wingbeat (time avg of phase std; std over all frames for time averaged cases), " + ...
+                "as flowField_UI's Std Contours. Each keeps its own threshold";
+            mask_src_dropdown.ValueChangedFcn = @(src, event) mask_source_change(src, event, plot_panel);
+            bounds_fields(end+1) = mask_src_dropdown;
+
+            % Mask threshold (% of freestream) and on/off
             unc_label = uilabel(bounds_grid);
-            unc_label.Layout.Row = 4;
+            unc_label.Layout.Row = 5;
             unc_label.Layout.Column = 1;
-            unc_label.Text = "unc %";
+            unc_label.Text = "thr %";
 
             unc_field = uieditfield(bounds_grid, 'numeric');
-            unc_field.Layout.Row = 4;
+            unc_field.Layout.Row = 5;
             unc_field.Layout.Column = 2;
             unc_field.Limits = [0 Inf];
-            unc_field.Value = obj.unc_mask_pct;
-            unc_field.Tooltip = "Uncertainty mask threshold, % of the freestream speed";
+            unc_field.Value = obj.get_mask_pct();
+            unc_field.Tooltip = "Mask threshold, % of the freestream speed (Std of u: 3 % = the 0.03 Std Contour)";
             unc_field.ValueChangedFcn = @(src, event) unc_mask_pct_change(src, event, plot_panel);
             bounds_fields(end+1) = unc_field;
 
             unc_button = uibutton(bounds_grid, "state");
-            unc_button.Layout.Row = 4;
+            unc_button.Layout.Row = 5;
             unc_button.Layout.Column = 3;
-            unc_button.Text = "Unc Mask";
+            unc_button.Text = obj.get_mask_button_text();
             unc_button.Value = obj.unc_mask_bool;
             unc_button.BackgroundColor = obj.get_button_color(obj.unc_mask_bool);
-            unc_button.Tooltip = "Leave out of the live force integrals the points whose total uncertainty, averaged over the wingbeat, is above this % of the freestream speed (they are treated as undisturbed freestream)";
+            unc_button.Tooltip = "Leave out of the live force integrals (and Live Calc centroids / planar averages) the points whose " + ...
+                "total uncertainty or std of u (mask above), averaged over the wingbeat, is above this % of the freestream speed " + ...
+                "(they are treated as undisturbed freestream)";
             unc_button.ValueChangedFcn = @(src, event) unc_mask_change(src, event, plot_panel);
             bounds_fields(end+1) = unc_button;
 
             % How the threshold is applied (unc_mask_region)
             unc_mode_label = uilabel(bounds_grid);
-            unc_mode_label.Layout.Row = 5;
+            unc_mode_label.Layout.Row = 6;
             unc_mode_label.Layout.Column = 1;
             unc_mode_label.Text = "mode";
 
             unc_mode_dropdown = uidropdown(bounds_grid);
-            unc_mode_dropdown.Layout.Row = 5;
+            unc_mode_dropdown.Layout.Row = 6;
             unc_mode_dropdown.Layout.Column = [2 3];
             unc_mode_dropdown.Items = ["All above threshold", "Outside largest contour"];
             unc_mode_dropdown.ItemsData = ["threshold", "outer"];
             unc_mode_dropdown.Value = obj.trim_bounds.unc_mask_mode;
-            unc_mode_dropdown.Tooltip = "All above threshold: mask every point above the uncertainty threshold. " + ...
+            unc_mode_dropdown.Tooltip = "All above threshold: mask every point above the threshold. " + ...
                 "Outside largest contour: mask only what lies outside the largest region enclosed by the threshold contour, " + ...
                 "so high-uncertainty vortex cores inside the plane stay in the integrals (static cases)";
             unc_mode_dropdown.ValueChangedFcn = @(src, event) unc_mask_mode_change(src, event, plot_panel);
@@ -915,12 +946,12 @@ classdef timeAvg_UI < handle
             crop_fields = gobjects(2, 2);
             for r = 1:2
                 crop_label = uilabel(bounds_grid);
-                crop_label.Layout.Row = 5 + r;
+                crop_label.Layout.Row = 6 + r;
                 crop_label.Layout.Column = 1;
                 crop_label.Text = crop_rows{r, 1};
                 for c = 1:2
                     crop_f = uieditfield(bounds_grid, 'numeric');
-                    crop_f.Layout.Row = 5 + r;
+                    crop_f.Layout.Row = 6 + r;
                     crop_f.Layout.Column = c + 1;
                     crop_f.Value = obj.crop_box(2*(r - 1) + c);
                     crop_f.Tooltip = "Crop Box " + crop_sides(c) + " edge, " + crop_rows{r, 2};
@@ -931,7 +962,7 @@ classdef timeAvg_UI < handle
             end
 
             crop_button = uibutton(bounds_grid, "state");
-            crop_button.Layout.Row = 8;
+            crop_button.Layout.Row = 9;
             crop_button.Layout.Column = [1 3];
             crop_button.Text = "Crop Box";
             crop_button.Value = obj.crop_box_bool;
@@ -1286,6 +1317,18 @@ classdef timeAvg_UI < handle
                 end
             end
 
+            % Uncertainty / Std of u: the threshold field shows that
+            % source's own threshold
+            function mask_source_change(src, ~, plot_panel)
+                obj.trim_bounds.unc_mask_source = string(src.Value);
+                unc_field.Value = obj.get_mask_pct();
+                unc_button.Text = obj.get_mask_button_text();
+                obj.set_unc_mask_bound();
+                if obj.calc_bool && obj.unc_mask_bool
+                    obj.update_plot(plot_panel);
+                end
+            end
+
             function unc_mask_mode_change(src, ~, plot_panel)
                 obj.trim_bounds.unc_mask_mode = string(src.Value);
                 if obj.calc_bool && obj.unc_mask_bool
@@ -1294,7 +1337,11 @@ classdef timeAvg_UI < handle
             end
 
             function unc_mask_pct_change(src, ~, plot_panel)
-                obj.unc_mask_pct = src.Value;
+                if obj.trim_bounds.unc_mask_source == "std"
+                    obj.std_mask_pct = src.Value;
+                else
+                    obj.unc_mask_pct = src.Value;
+                end
                 obj.set_unc_mask_bound();
                 if obj.calc_bool && obj.unc_mask_bool
                     obj.update_plot(plot_panel);
@@ -3447,9 +3494,26 @@ classdef timeAvg_UI < handle
 
         function set_unc_mask_bound(obj)
             if obj.unc_mask_bool
-                obj.trim_bounds.unc_mask = obj.unc_mask_pct / 100;
+                obj.trim_bounds.unc_mask = obj.get_mask_pct() / 100;
             else
                 obj.trim_bounds.unc_mask = 0;
+            end
+        end
+
+        % threshold (%) of the mask source picked (uncertainty / std of u)
+        function pct = get_mask_pct(obj)
+            if isfield(obj.trim_bounds, 'unc_mask_source') && obj.trim_bounds.unc_mask_source == "std"
+                pct = obj.std_mask_pct;
+            else
+                pct = obj.unc_mask_pct;
+            end
+        end
+
+        function txt = get_mask_button_text(obj)
+            if isfield(obj.trim_bounds, 'unc_mask_source') && obj.trim_bounds.unc_mask_source == "std"
+                txt = "Std Mask";
+            else
+                txt = "Unc Mask";
             end
         end
 
