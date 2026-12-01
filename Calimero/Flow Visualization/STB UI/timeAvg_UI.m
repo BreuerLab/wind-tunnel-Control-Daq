@@ -6,6 +6,11 @@
 classdef timeAvg_UI < handle
     
     properties (Constant)
+        % y labels of KE wake / power wake when Normalize Y-axis is off
+        % (scale_wake_energy; the normalized labels are in y_labels)
+        WAKE_ENERGY_DIM_LABELS = containers.Map({'KE_diff', 'power'}, ...
+            {'KE wake (mJ/m): $\frac{1}{2} \rho \int_S |\mathbf{u}''|^2 dA$', ...
+             'Power wake (mW): $\frac{1}{2} \rho \int_S |\mathbf{u}''|^2 (-u) dA$'});
         COLOR_ACTIVE = [0.3010 0.7450 0.9330];
         COLOR_INACTIVE = [1 1 1];
         % rmse: rms of the signal minus its mean, i.e. the size of the
@@ -199,8 +204,8 @@ classdef timeAvg_UI < handle
                 "Drag (N): $\frac{2\rho}{N} \sum\limits_{n_f = 1}^{N} \int_S -u(u + U) dA$",...
                 "Speed (Hz)", "Speed (Hz)", "Voltage (V)", "Current (mA)", "Power (mW)",...
                 "KE: $\frac{1}{N c^2} \sum\limits_{n_f = 1}^{N} \int_S \frac{\mathbf{u}^2}{U^2} dA$",...
-                "KE: $\frac{1}{N c^2} \sum\limits_{n_f = 1}^{N} \int_S \frac{(\mathbf{u} + U)^2}{U^2} dA$",...
-                "Power: $\frac{1}{N c^2} \sum\limits_{n_f = 1}^{N} \int_S \frac{-(\mathbf{u} + U)^2 \mathbf{u}}{U^3} dA$",...
+                "KE wake: $\frac{1}{N c^2} \sum\limits_{n_f = 1}^{N} \int_S \frac{|\mathbf{u}'|^2}{U_{\infty}^2} dA$",...
+                "Power wake: $\frac{1}{N c^2} \sum\limits_{n_f = 1}^{N} \int_S \frac{|\mathbf{u}'|^2 (-u)}{U_{\infty}^3} dA$",...
                 "KE", "Enstrophy", "Helicity",...
                 "Speed", "Speed", "Speed",...
                 "Freestream Speed", "Density", "Uncertainty", "count", "count", "count", ""];
@@ -2082,6 +2087,11 @@ classdef timeAvg_UI < handle
             y_labels = strings(1, length(force_vars));
             for i = 1:length(force_vars)
                 y_labels(i) = obj.y_labels(obj.var_names == force_vars(i));
+                % KE wake / power wake are dimensional unless Normalize
+                % Y-axis is on (scale_wake_energy)
+                if ~obj.y_norm && isKey(obj.WAKE_ENERGY_DIM_LABELS, char(force_vars(i)))
+                    y_labels(i) = obj.WAKE_ENERGY_DIM_LABELS(char(force_vars(i)));
+                end
             end
 
             % some labels carry the formula after a colon, e.g.
@@ -2375,12 +2385,14 @@ classdef timeAvg_UI < handle
                             var = mask_vortex_centroid(var, vortX_avg, name);
                         end
 
-                        % TEMPORARY for dimensionalization of power
-                        % var = var * (1/2) * density * wind_speed^3 * area;
+                        % KE wake / power wake: mW, mJ/m or coefficient
+                        % (Normalize Y-axis), see scale_wake_energy
+                        var = obj.scale_wake_energy(var, force_var, case_files, freq);
 
                         if obj.PIV_sub
                             bod_case = obj.get_PIV_sub_case(type, amp);
                             bod_var = obj.load_stored_var(stb_case_files(bod_case, "integral"), force_var);
+                            bod_var = obj.scale_wake_energy(bod_var, force_var, bod_case, 0);
                             var = var - bod_var;
                         end
                     end
@@ -2788,6 +2800,7 @@ classdef timeAvg_UI < handle
                     vortX_avg = obj.load_stored_var(var_files, "vortX_avg");
                     var = mask_vortex_centroid(var, vortX_avg, name);
                 end
+                var = obj.scale_wake_energy(var, force_var, case_files, freq);
             end
             var = double(var(:)');
 
@@ -3690,6 +3703,71 @@ classdef timeAvg_UI < handle
                         ~ismember(base, ["lift.vortY", "lift.vortY_edge", "lift.vortX_taper"])
                     ba_name = replace(base, ".", "_before_avg.");
                 end
+            end
+        end
+
+        % KE wake (KE_diff) and power wake (power) from the _integral file,
+        % in units or as a coefficient (Normalize Y-axis). Other variables
+        % are returned unchanged.
+        %
+        % Stored (calc_secondary_vals_common), with u' = (u + U, v, w) the
+        % velocity relative to the freestream (x points upstream, so the
+        % freestream is u = -U), velocities / U, lengths / L, over the
+        % trimmed half plane y >= y_cen (the 1/2 of the KE and the 2 wings
+        % cancel):
+        %   KE_diff = rho * int_half |u'/U|^2 d(y/L) d(z/L)
+        %   power   = rho * int_half |u'/U|^2 (-u/U) d(y/L) d(z/L)
+        % with rho the density and U the speed the case was processed with
+        % (rho_act and nominal U for phase averages, rho for time averages).
+        %
+        % Dimensional (y_norm off): the KE per unit streamwise length of
+        % the wake and the flux of that KE through the plane, both wings:
+        %   KE' = 1/2 rho int_S |u'|^2 dA     = KE_diff * U^2 L^2   [J/m]
+        %   P'  = 1/2 rho int_S |u'|^2 (-u) dA = power  * U^3 L^2   [W]
+        % plotted in mJ/m and mW.
+        % Normalized (y_norm on): by 1/2 rho U_inf^n L^2 like the forces
+        % (get_force_norm_factor), U_inf = U_act * U the measured speed:
+        %   C_KE = KE' / (1/2 rho U_inf^2 L^2) = 2 KE_diff / (rho U_act^2)
+        %   C_P  = P'  / (1/2 rho U_inf^3 L^2) = 2 power   / (rho U_act^3)
+        function var = scale_wake_energy(obj, var, force_var, case_files, freq)
+            force_var = string(force_var);
+            if force_var == "KE_diff"
+                n = 2;
+            elseif force_var == "power"
+                n = 3;
+            else
+                return
+            end
+            if isempty(var) || all(var == 0)
+                return % not defined for the case (stored as 0)
+            end
+
+            if obj.y_norm
+                [density, U_act] = obj.get_processing_density(case_files, freq);
+                var = 2 * var / (density * U_act^n);
+            else
+                d = stb_load_centre(case_files, "U", "L");
+                var = var * d.U^n * d.L^2 * 1000; % W -> mW, J/m -> mJ/m
+            end
+        end
+
+        % Density the case's secondary values were computed with
+        % (calc_secondary_vals_phase / _time) and its measured / nominal
+        % speed ratio (1 if not saved)
+        function [density, U_act] = get_processing_density(~, case_files, freq)
+            vars = string(stb_who(case_files));
+            if freq ~= 0 && ismember("rho_act", vars)
+                d = stb_load_centre(case_files, "rho_act");
+                density = d.rho_act;
+            else
+                d = stb_load_centre(case_files, "rho");
+                density = d.rho;
+            end
+            density = mean(density(:), "omitnan");
+            U_act = 1;
+            if ismember("U_act", vars)
+                u = stb_load_centre(case_files, "U_act");
+                U_act = mean(u.U_act(:), "omitnan");
             end
         end
 
