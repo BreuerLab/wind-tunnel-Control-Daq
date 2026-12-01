@@ -10,6 +10,8 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
         % aren't plane integrals (the omega_y lift terms). I.mask is the
         % uncertainty mask (bounds.unc_mask), [] if none.
         want_int = nargout >= 3;
+        timing = stb_timing();
+        t_all = tic;
 
         % old flapper cases (STB Round 1) use the trim bounds they were
         % analysed with (old_flapper_compat), not the new flapper ones
@@ -87,7 +89,12 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
             vars = [vars, cellstr(grad_vars)];
         end
 
-        d = stb_load(file_name, vars{:});
+        % centre plane only (all trim_vel_field uses), cached between
+        % calls (stb_load_centre), so changing the Live Calc bounds
+        % doesn't read the files again
+        t_stage = tic;
+        d = stb_load_centre(file_name, vars{:});
+        t_load = toc(t_stage);
         switch avg_type
             case 0
                 speed = d.U;
@@ -113,7 +120,7 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
             % (bin_placement), not the bin centre; nominal if not saved
             placement = [];
             if ismember('bin_placement', stb_who(file_name))
-                p = stb_load(file_name, 'bin_placement');
+                p = stb_load_centre(file_name, 'bin_placement');
                 placement = p.bin_placement;
             end
             t_bins = bin_times(num_bins, period, placement);
@@ -206,9 +213,12 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
     % from surrounding data, plane by plane. A global median fill puts
     % ~freestream values into holes inside the downwash region, which
     % biases the integral of w (and hence the lift estimate).
+    t_stage = tic;
     u_tr = nanRegionFill(u_tr);
     v_tr = nanRegionFill(v_tr);
     w_tr = nanRegionFill(w_tr);
+    t_fill = toc(t_stage);
+    t_stage = tic;
 
     % frozen-flow omega_y, omega_z (as calc_secondary_vals_common: from the
     % hole-filled velocity, before the uncertainty mask)
@@ -220,7 +230,7 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
         % harmonic regression files: exact d/dt of the fitted series
         ff_opts = struct();
         if avg_type ~= 0 && ismember('hr', stb_who(file_name))
-            h = stb_load(file_name, 'hr');
+            h = stb_load_centre(file_name, 'hr');
             if isstruct(h.hr) && isfield(h.hr, 'H'), ff_opts.H = h.hr.H; end
         end
         G_ff = frozen_flow_gradients(ff_in, t_ff, period, d.L, speed, ff_opts);
@@ -246,6 +256,8 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
     % Crop Box (bounds.crop_box, e.g. timeAvg_UI): merged with the mask
     crop = crop_box_region(y_tr, z_tr, bounds);
     [D, mask] = apply_unc_mask(D, unc_tr, unc_thresh, unc_mode, crop);
+    t_mask = toc(t_stage); % (includes the frozen-flow gradients, if any)
+    t_stage = tic;
     
     % Capture all outputs into a cell array
     % [outputs{1:2}] = get_wake_lift(speed, d.L, x, d.y, d.z, d, avg_type, vort_bool, y_cen, z_cen, density);
@@ -277,6 +289,11 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
         end
     end
     err = 0;
+    t_lift = toc(t_stage);
+    if timing
+        fprintf("      [timing] get_PIV_force %s %s: total %.3f s (load %.3f, nanRegionFill %.3f, ff+mask %.3f, get_wake_lift %.3f)\n", ...
+            force_var_name, stb_name(file_name), toc(t_all), t_load, t_fill, t_mask, t_lift);
+    end
 
     if want_int
         % same (possibly nested) name in the integrands
