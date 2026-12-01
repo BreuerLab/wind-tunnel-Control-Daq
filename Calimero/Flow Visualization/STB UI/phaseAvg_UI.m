@@ -1612,12 +1612,13 @@ methods (Access = private)
 
     % ------------------- Distance Comp -------------------
     % Wing types of the current source that Distance Comp compares
-    % (body / ring cases left out)
+    % (body / ring cases and the MPS position left out)
     function mask = get_dist_comp_type_mask(obj, selection_types)
         selection_types = string(selection_types);
         mask = obj.get_source_type_mask(selection_types) &...
             ~contains(selection_types, "body", "IgnoreCase", true) &...
-            ~contains(selection_types, "ring", "IgnoreCase", true);
+            ~contains(selection_types, "ring", "IgnoreCase", true) &...
+            ~obj.is_new_flapper_type(selection_types, "MPS");
     end
 
     % Amplitude / frequency cases of the current source, sorted by St:
@@ -1661,7 +1662,7 @@ methods (Access = private)
     end
 
     % The case at every downstream position of the current source, in
-    % position order (x1 ... x5, MPS). One version per position: the
+    % position order (x1 ... x5; MPS left out). One version per position: the
     % default if there is one, otherwise the first (v1, v2, ..., named)
     function [types, versions] = get_dist_comp_cases(obj, amp, freq)
         selection_types = string(obj.available_selections(:, 1));
