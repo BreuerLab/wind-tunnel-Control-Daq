@@ -1919,7 +1919,8 @@ methods
         std_mask_field.Value = obj.std_mask_pct;
         std_mask_field.HorizontalAlignment = 'center';
         std_mask_field.Tooltip = "Std mask threshold, % of the freestream speed (3 = the 0.03 Std Contour; 0 = off). " + ...
-            "Outlines in red the region timeAvg_UI's Live Calc mask (mask: Std of u) keeps, built from the time avg " + ...
+            "Outlines in red the region timeAvg_UI's Live Calc mask (mask: Std of u) keeps and shades grey what it leaves out " + ...
+            "(masked, or outside the trim window, which starts at y_cen), built from the time avg " + ...
             "of the phase std of u on the default_trim_bounds window, as get_PIV_force does";
         std_mask_field.ValueChangedFcn = @(src, event) std_mask_change(src, event, plot_area_panel);
 
@@ -4471,8 +4472,11 @@ methods (Access = private)
     % cases) with trim_vel_field and masked with unc_mask_region at
     % std_mask_pct / std_mask_mode, as get_PIV_force does. Returned in
     % plotted coordinates (y as plotted, mirrored about the centreline when
-    % the plot is mirrored; z as plotted): struct y, z, keep ([] if none).
-    function out = get_std_mask_outline(obj, d, std_var, case_files, mirrored)
+    % the plot is mirrored; z as plotted): struct y, z, keep ([] if none),
+    % plus what is left out of the integrals on the plotted grid (y_plot,
+    % z_plot): yv, zv (grid vectors) and cropped ([ny nz], true = masked
+    % or outside the trim window, which keeps only y >= y_cen).
+    function out = get_std_mask_outline(obj, d, std_var, case_files, mirrored, y_plot, z_plot)
         out = [];
         b = old_flapper_compat("trim_bounds_for", stb_name(case_files), default_trim_bounds());
         [y_tr, z_tr, s_tr] = trim_vel_field(d.y, d.z, d.(std_var), b);
@@ -4494,11 +4498,38 @@ methods (Access = private)
             z_p = [flip(z_p(first:end, :), 1); z_p];
             keep = [flip(keep(first:end, :), 1); keep];
         end
-        out = struct('y', y_p, 'z', z_p, 'keep', keep);
+        out = struct('y', y_p, 'z', z_p, 'keep', keep, 'yv', [], 'zv', [], 'cropped', []);
+
+        % left out of the integrals, on the plotted grid: outside the trim
+        % window (trim_vel_field: strict y / z bounds, then y >= y_cen) or
+        % masked (nearest trimmed point)
+        if isempty(y_plot) || ~isequal(size(y_plot), size(z_plot)) || size(y_plot, 1) < 2 || size(y_plot, 2) < 2
+            return
+        end
+        Y_raw = y_plot;
+        if mirrored
+            Y_raw = obj.mirror_center_y + abs(y_plot); % both halves: the measured side's y
+        end
+        Z_raw = z_plot;
+        in_win = Y_raw > b.ybounds(1) & Y_raw < b.ybounds(2) & Y_raw >= b.y_cen - 1e-9 & ...
+            Z_raw > b.zbounds(1) & Z_raw < b.zbounds(2);
+        yv_raw = y_tr(:, 1) + b.y_cen;
+        zv_raw = z_tr(1, :).' + b.z_cen;
+        cropped = ~in_win;
+        if any(in_win(:))
+            iy = interp1(yv_raw, 1:numel(yv_raw), Y_raw(in_win), 'nearest', 'extrap');
+            iz = interp1(zv_raw, 1:numel(zv_raw), Z_raw(in_win), 'nearest', 'extrap');
+            cropped(in_win) = mask(sub2ind(size(mask), iy, iz));
+        end
+        out.yv = y_plot(:, 1);
+        out.zv = z_plot(1, :).';
+        out.cropped = cropped;
     end
 
-    % Solid red outline of the region the Std mask keeps (0.5 contour of
-    % the kept / masked indicator); colour and axis limits kept
+    % Grey shading over what the Std mask leaves out of the integrals
+    % (masked, or outside the trim window), then a solid red outline of the
+    % region it keeps (0.5 contour of the kept / masked indicator); colour
+    % and axis limits kept
     function draw_std_mask_outline(~, ax, m)
         if isempty(m)
             return
@@ -4506,7 +4537,17 @@ methods (Access = private)
         cl = ax.CLim;
         xl = ax.XLim;
         yl = ax.YLim;
+        ydir = ax.YDir;
         hold(ax, 'on');
+        if ~isempty(m.cropped) && any(m.cropped(:))
+            % one translucent grey pixel per grid point (the STB grid is
+            % uniform); true colour, so the colormap is untouched
+            gray_rgb = 0.5 * ones(numel(m.zv), numel(m.yv), 3);
+            hs = image(ax, 'XData', m.yv([1 end]), 'YData', m.zv([1 end]), ...
+                'CData', gray_rgb, 'AlphaData', 0.5 * double(m.cropped.'), ...
+                'HitTest', 'off');
+            hs.Tag = "std_mask_shade";
+        end
         [~, hc] = contour(ax, m.y, m.z, m.keep, [0.5 0.5], ...
             'LineColor', 'r', 'LineStyle', '-', 'LineWidth', 1.8);
         hc.Tag = "std_mask";
@@ -4514,6 +4555,7 @@ methods (Access = private)
         ax.CLim = cl;
         ax.XLim = xl;
         ax.YLim = yl;
+        ax.YDir = ydir;
     end
 
     % Centroid of a plotted 2D field F on the (y, z) grid. Weight: the
@@ -5547,7 +5589,7 @@ methods (Access = private)
         if draw_std_mask
             if isfield(d, std_contour_var)
                 std_mask_plot = obj.get_std_mask_outline(d, std_contour_var, case_files, ...
-                    obj.mirror_bool && ~use_extrapolated_data);
+                    obj.mirror_bool && ~use_extrapolated_data, y, z);
             else
                 fprintf("Std mask: %s not in this file\n", std_contour_var);
             end
