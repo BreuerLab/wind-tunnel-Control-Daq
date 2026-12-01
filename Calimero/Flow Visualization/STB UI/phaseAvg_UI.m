@@ -2787,6 +2787,9 @@ methods (Access = private)
 
     % update plot after user changes selected variables
     function update_plot(obj, plot_panel)
+        % new update for stb_load_centre: when the cache is full it may
+        % remove data from earlier updates, not this one's
+        stb_load_centre("new_pass");
         fignew = figure('Visible', 'off');
         ax_target = axes('Parent', fignew);
         delete(plot_panel.Children)

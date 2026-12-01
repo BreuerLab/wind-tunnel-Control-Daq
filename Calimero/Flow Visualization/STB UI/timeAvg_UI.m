@@ -2190,6 +2190,9 @@ classdef timeAvg_UI < handle
             if timing
                 fprintf("\n[timing] ===== update_plot start (Live Calc %d) =====\n", obj.calc_bool);
             end
+            % new update for stb_load_centre: when the cache is full it may
+            % remove data from earlier updates, not this one's
+            stb_load_centre("new_pass");
             t_stage = tic;
             % When saving, draw straight into a hidden figure rather than
             % copying the on-screen axes: copyobj can't copy axes that use
