@@ -54,9 +54,12 @@ elseif ismember("uncTot_phase_avg", file_vars)
 else
     unc_name = "";
 end
+% centre plane only, cached between calls (stb_load_centre), so changing
+% the Live Calc bounds doesn't read the files again; the uncertainty is
+% kept as its mean over the phase bins, all unc_mask_region uses
 load_vars = {'y', 'z', char(field_name)};
 if unc_name ~= "", load_vars{end+1} = char(unc_name); end
-d = stb_load(file_name, load_vars{:});
+d = stb_load_centre(file_name, load_vars{:}, "BinMean", unc_name);
 
 [y_tr, z_tr, field_tr] = trim_vel_field(d.y, d.z, d.(field_name), bounds);
 

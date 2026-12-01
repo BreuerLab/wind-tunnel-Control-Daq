@@ -2313,7 +2313,7 @@ classdef timeAvg_UI < handle
                         errs(j) = 0;
                     else
                         avg_type = 1;
-                        d = stb_load(case_files, "U", "L", "U_act", "rho_act", "freq_avg");
+                        d = stb_load_centre(case_files, "U", "L", "U_act", "rho_act", "freq_avg");
                         F = d;
                         measured_freqs(j) = mean(F.freq_avg);
                         wind_speed = d.U;
@@ -2433,7 +2433,7 @@ classdef timeAvg_UI < handle
                         amp = points.amps(k);
                         freq = points.freqs(k);
                         name = obj.get_case_name(type, amp, freq);
-                        d = stb_load(obj.get_case(name, "_phase_avg"), "U", "U_act");
+                        d = stb_load_centre(obj.get_case(name, "_phase_avg"), "U", "U_act");
                         wind_speed_acts(k) = d.U_act * d.U;
                     end
                 end
@@ -2761,7 +2761,7 @@ classdef timeAvg_UI < handle
             suffix = "_phase_avg";
             case_files = obj.get_case(name, suffix);
 
-            d = stb_load(case_files, "U", "U_act", "freq_avg");
+            d = stb_load_centre(case_files, "U", "U_act", "freq_avg");
             F = d;
             measured_freq = mean(F.freq_avg);
             wind_speed_act = d.U_act * d.U;

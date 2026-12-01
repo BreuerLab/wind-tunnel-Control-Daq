@@ -41,14 +41,17 @@ elseif ismember("uncTot_phase_avg", file_vars)
 else
     unc_name = "";
 end
+% centre plane only, cached between calls (stb_load_centre), so changing
+% the Live Calc bounds doesn't read the files again; the uncertainty is
+% kept as its mean over the phase bins, all unc_mask_region uses
 load_vars = {'y', 'z'};
 if unc_name ~= "", load_vars{end+1} = char(unc_name); end
-d = stb_load(file_name, load_vars{:});
+d = stb_load_centre(file_name, load_vars{:}, "BinMean", unc_name);
 
 if ~ismember(q_name, string(stb_who(secondary_file_name)))
     error("get_Q_centroid: %s not in %s, reprocess the case", q_name, stb_name(secondary_file_name))
 end
-q = stb_load(secondary_file_name, char(q_name));
+q = stb_load_centre(secondary_file_name, char(q_name));
 
 [y_tr, z_tr, Q_tr] = trim_vel_field(d.y, d.z, q.(q_name), bounds);
 Q_pos = max(Q_tr, 0);
