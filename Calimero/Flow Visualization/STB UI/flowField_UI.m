@@ -1903,8 +1903,8 @@ methods
         % Crop Box for the centroid (same box as the 3D plot's): points in
         % the box carry no weight, like the uncertainty mask
         crop_ctrls(2) = make_crop_controls(unc_cen_grid, 3, [1 2], ...
-            "Leave the y-z box beside it out of the centroid (e.g. the wake of the robot's wires), " + ...
-            "together with the uncertainty mask; the kept region is outlined. y from the mirror centreline, " + ...
+            "Draw the y-z box beside it on the plot (solid black) and leave it out of the centroid " + ...
+            "(e.g. the wake of the robot's wires), together with the uncertainty mask; the kept region is outlined. y from the mirror centreline, " + ...
             "z as plotted, in chords. Same box as the 3D plot's Crop Box");
         crop_grid_2D = crop_ctrls(2).button.Parent;
 
@@ -3172,11 +3172,11 @@ methods
             end
         end
 
-        % redraw if the current plot uses the box (3D isosurface, or the
-        % 2D centroid)
+        % redraw if the current plot uses or shows the box (3D isosurface;
+        % time avg of phase avg and phase avg: movie draw it, and use it
+        % for the centroid)
         function crop_redraw(plot_panel)
-            if obj.is_3D_plot_type() || ...
-                    (obj.centroid_bool && ismember(obj.plot_type, obj.plot_types(1:2)))
+            if obj.is_3D_plot_type() || ismember(obj.plot_type, obj.plot_types(1:2))
                 obj.update_plot(plot_panel); % 3D: new isosurface, same view
             end
         end
@@ -4388,6 +4388,34 @@ methods (Access = private)
         end
     end
 
+    % Crop Box as a solid black box on the 2D plots (time avg of phase avg,
+    % phase avg: movie) when it's on. The box's y is from the mirror
+    % centreline, so unmirrored plots shift it by mirror_center_y (as
+    % crop_box_mask); z is as plotted.
+    function draw_crop_box(obj, ax, mirrored)
+        if ~obj.crop_box_bool || numel(obj.crop_box) ~= 4
+            return
+        end
+        b = obj.crop_box;
+        y_lims = b(1:2);
+        if ~mirrored
+            y_lims = y_lims + obj.mirror_center_y;
+        end
+        z_lims = b(3:4);
+        % keep the plot's limits (a box reaching past the field is clipped
+        % rather than zooming the plot out)
+        cl = ax.CLim;
+        xl = ax.XLim;
+        yl = ax.YLim;
+        hold(ax, 'on');
+        plot(ax, y_lims([1 2 2 1 1]), z_lims([1 1 2 2 1]), 'k-', ...
+            'LineWidth', 2, 'HandleVisibility', 'off', 'Tag', "crop_box");
+        hold(ax, 'off');
+        ax.CLim = cl;
+        ax.XLim = xl;
+        ax.YLim = yl;
+    end
+
     % Dashed black line around the region kept by the centroid's
     % uncertainty mask
     function draw_mask_outline(~, ax, y, z, mask)
@@ -5425,6 +5453,7 @@ methods (Access = private)
                 obj.draw_original_fov_box(ax, d);
             end
             obj.draw_unc_contours(ax, y, z, unc_field);
+            obj.draw_crop_box(ax, obj.mirror_bool && ~use_extrapolated_data);
             if show_centroid
                 [yc, zc] = obj.field_centroid(y, z, mean_val, params.zero, cen_mask);
                 obj.draw_mask_outline(ax, y, z, cen_mask);
@@ -5451,6 +5480,10 @@ methods (Access = private)
         t = title(ax, ["Bin number: " + obj.frame_ind], FontSize=18);
         % time averaged, so the isolines stay put while the movie plays
         obj.draw_unc_contours(ax, y, z, unc_field);
+        if plot_idx == 2
+            % drawn once, stays while the movie plays
+            obj.draw_crop_box(ax, obj.mirror_bool && ~use_extrapolated_data);
+        end
         hm = gobjects(0);
         if show_centroid && plot_idx == 2
             % one centroid per bin, the marker follows the movie
