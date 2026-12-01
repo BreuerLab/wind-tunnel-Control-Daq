@@ -363,6 +363,10 @@ properties
     % unc_contour_levels percent of the freestream speed
     unc_contour_bool;
     unc_contour_levels;
+    % Std Contours: isolines of the time avg of the phase std of u
+    % (fraction of U) at std_contour_levels
+    std_contour_bool;
+    std_contour_levels;
     % 2D time avg / phase avg movie: black dot at the centroid of the
     % plotted field (field_centroid), computed live
     centroid_bool;
@@ -519,6 +523,8 @@ methods
         obj.crop_box = [-1 1 -3.5 -1.4];
         obj.unc_contour_bool = false;
         obj.unc_contour_levels = 1:4; % % of freestream
+        obj.std_contour_bool = false;
+        obj.std_contour_levels = 0.01:0.01:0.05; % fraction of freestream
         obj.centroid_bool = false;
         b_def = default_trim_bounds();
         obj.centroid_unc_pct = 100 * b_def.unc_mask; % starts as the forces use it
@@ -1836,11 +1842,11 @@ methods
 
         % Uncertainty isolines on the 2D plots (types 1-4), like Unc Mask
         % for the 3D plot
-        unc_cen_grid = uigridlayout(sidebar_grid, [3, 2]);
+        unc_cen_grid = uigridlayout(sidebar_grid, [4, 2]);
         unc_cen_grid.Layout.Row = 17;
         unc_cen_grid.Layout.Column = 1;
         unc_cen_grid.ColumnWidth = {'1x', '1x'};
-        unc_cen_grid.RowHeight = {30, 30, 52};
+        unc_cen_grid.RowHeight = {30, 30, 30, 52};
         unc_cen_grid.Padding = [0 0 0 0];
         unc_cen_grid.ColumnSpacing = 4;
         unc_cen_grid.RowSpacing = 4;
@@ -1870,9 +1876,23 @@ methods
             "Computed live; follows the bins in the movie";
         centroid_button.ValueChangedFcn = @(src, event) centroid_change(src, event, plot_area_panel);
 
+        % Std Contours: isolines of the time avg of the phase std of u (the
+        % time avg of phase std plot of u), same plots as Unc Contours
+        std_contour_button = uibutton(unc_cen_grid, "state");
+        std_contour_button.Layout.Row = 2;
+        std_contour_button.Layout.Column = 1;
+        std_contour_button.Text = "Std Contours";
+        std_contour_button.FontSize = 16;
+        std_contour_button.Value = obj.std_contour_bool;
+        std_contour_button.BackgroundColor = obj.get_button_color(obj.std_contour_bool);
+        std_contour_button.Tooltip = "Dotted grey isolines of the time avg of the phase std of u (as the " + ...
+            "time avg of phase std plot of u), at " + strjoin(string(obj.std_contour_levels), ", ") + ...
+            " of the freestream speed";
+        std_contour_button.ValueChangedFcn = @(src, event) std_contour_change(src, event, plot_area_panel);
+
         % Centroid uncertainty mask threshold (% of freestream, 0 = off)
         cen_unc_grid = uigridlayout(unc_cen_grid, [1, 3]);
-        cen_unc_grid.Layout.Row = 2;
+        cen_unc_grid.Layout.Row = 3;
         cen_unc_grid.Layout.Column = [1 2];
         cen_unc_grid.ColumnWidth = {'1x', 46, 14};
         cen_unc_grid.RowHeight = {'1x'};
@@ -1902,7 +1922,7 @@ methods
 
         % Crop Box for the centroid (same box as the 3D plot's): points in
         % the box carry no weight, like the uncertainty mask
-        crop_ctrls(2) = make_crop_controls(unc_cen_grid, 3, [1 2], ...
+        crop_ctrls(2) = make_crop_controls(unc_cen_grid, 4, [1 2], ...
             "Draw the y-z box beside it on the plot (solid black) and leave it out of the centroid " + ...
             "(e.g. the wake of the robot's wires), together with the uncertainty mask; the kept region is outlined. y from the mirror centreline, " + ...
             "z as plotted, in chords. Same box as the 3D plot's Crop Box");
@@ -2258,9 +2278,11 @@ methods
             row_heights = sidebar_grid.RowHeight;
             if ismember(obj.plot_type, obj.plot_types(1:4))
                 unc_contour_button.Visible = "on";
-                row_heights{17} = 30;
+                std_contour_button.Visible = "on";
+                row_heights{17} = 30 + 30 + unc_cen_grid.RowSpacing;
             else
                 unc_contour_button.Visible = "off";
+                std_contour_button.Visible = "off";
                 row_heights{17} = 0;
             end
             % Save Movie: the 2D movies (phase avg / phase std) and both 3D
@@ -2274,13 +2296,13 @@ methods
                 centroid_button.Visible = "on";
                 cen_unc_grid.Visible = "on";
                 crop_grid_2D.Visible = "on";
-                unc_cen_grid.RowHeight = {30, 30, 52};
-                row_heights{17} = 30 + 30 + 52 + 2 * unc_cen_grid.RowSpacing;
+                unc_cen_grid.RowHeight = {30, 30, 30, 52};
+                row_heights{17} = 30 + 30 + 30 + 52 + 3 * unc_cen_grid.RowSpacing;
             else
                 centroid_button.Visible = "off";
                 cen_unc_grid.Visible = "off";
                 crop_grid_2D.Visible = "off";
-                unc_cen_grid.RowHeight = {'1x', 0, 0};
+                unc_cen_grid.RowHeight = {30, 30, 0, 0};
             end
             sidebar_grid.RowHeight = row_heights;
         end
@@ -2301,6 +2323,12 @@ methods
         function unc_contour_change(src, ~, plot_panel)
             obj.unc_contour_bool = src.Value;
             src.BackgroundColor = obj.get_button_color(obj.unc_contour_bool);
+            obj.update_plot(plot_panel);
+        end
+
+        function std_contour_change(src, ~, plot_panel)
+            obj.std_contour_bool = src.Value;
+            src.BackgroundColor = obj.get_button_color(obj.std_contour_bool);
             obj.update_plot(plot_panel);
         end
 
@@ -4362,6 +4390,25 @@ methods (Access = private)
         ax.CLim = cl;
     end
 
+    % Dotted grey isolines of the wingbeat-averaged phase std of u
+    % (fraction of U) at std_contour_levels, labelled. The colour limits
+    % of the plot are kept.
+    function draw_std_contours(obj, ax, y, z, std_field)
+        if isempty(std_field) || ~isequal(size(std_field), size(y))
+            return
+        end
+        cl = ax.CLim;
+        hold(ax, 'on');
+        [C, hc] = contour(ax, y, z, std_field, obj.std_contour_levels, ...
+            'LineColor', [0.3 0.3 0.3], 'LineStyle', ':', 'LineWidth', 1.2);
+        hc.Tag = "std_contours";
+        if ~isempty(C)
+            clabel(C, hc, 'FontSize', 9, 'Color', [0.3 0.3 0.3], 'LabelSpacing', 400);
+        end
+        hold(ax, 'off');
+        ax.CLim = cl;
+    end
+
     % Centroid of a plotted 2D field F on the (y, z) grid. Weight: the
     % departure from the plot's background value (zero = 0, or -1 / 1 for
     % the velocities, as PIV_plot centres the colormap), keeping only the
@@ -5042,6 +5089,20 @@ methods (Access = private)
                 vars{end+1} = unc_var_name;
             end
         end
+        % Std Contours: time avg of the phase std of u (time averaged
+        % cases: the std over all frames, as their time avg of phase std
+        % plot), not on the extrapolated grid
+        draw_std_contours = obj.std_contour_bool && ismember(plot_idx, 1:4) && ~use_extrapolated_data;
+        if draw_std_contours
+            if using_time_avg_file
+                std_contour_var = string(obj.time_std_var_name_dict('u'));
+            else
+                std_contour_var = string(obj.std_var_name_dict('u'));
+            end
+            if ~any(strcmp(string(vars), std_contour_var))
+                vars{end+1} = std_contour_var;
+            end
+        end
 
         geom_hit = false;
         if plot_idx == 5 || plot_idx == 9 % 3D plot or planar average
@@ -5348,6 +5409,28 @@ methods (Access = private)
                 fprintf("Unc Contours / Centroid: %s not in this file\n", unc_var_name);
             end
         end
+        % phase std of u for the Std Contours, averaged over the wingbeat and
+        % trimmed / mirrored like the plotted field (no sign flip: a std)
+        std_field = [];
+        if draw_std_contours
+            if isfield(d, std_contour_var)
+                std_field = d.(std_contour_var);
+                std_field = squeeze(std_field(planeIdx,:,:,:));
+                if ~ismatrix(std_field)
+                    std_field = mean(std_field, 3, "omitnan");
+                end
+                if obj.trim_bool
+                    std_field = std_field(y_idx, z_idx);
+                end
+                if obj.mirror_bool
+                    std_field = std_field(y_idx_m, :);
+                    std_field = [flip(std_field(2:end,:), 1); std_field];
+                end
+            else
+                fprintf("Std Contours: %s not in this file\n", std_contour_var);
+            end
+        end
+
         unc_centroid = unc_field;
         if ~draw_unc_contours
             unc_field = []; % loaded for the centroid only
@@ -5453,6 +5536,7 @@ methods (Access = private)
                 obj.draw_original_fov_box(ax, d);
             end
             obj.draw_unc_contours(ax, y, z, unc_field);
+            obj.draw_std_contours(ax, y, z, std_field);
             obj.draw_crop_box(ax, obj.mirror_bool && ~use_extrapolated_data);
             if show_centroid
                 [yc, zc] = obj.field_centroid(y, z, mean_val, params.zero, cen_mask);
@@ -5467,6 +5551,7 @@ methods (Access = private)
             mean_val = mean(val,3);
             PIV_plot(y, z, mean_val, params, ax);
             obj.draw_unc_contours(ax, y, z, unc_field);
+            obj.draw_std_contours(ax, y, z, std_field);
         elseif plot_idx == 2 || plot_idx == 4
 
         params.clims = var_clims;
@@ -5480,6 +5565,7 @@ methods (Access = private)
         t = title(ax, ["Bin number: " + obj.frame_ind], FontSize=18);
         % time averaged, so the isolines stay put while the movie plays
         obj.draw_unc_contours(ax, y, z, unc_field);
+        obj.draw_std_contours(ax, y, z, std_field);
         if plot_idx == 2
             % drawn once, stays while the movie plays
             obj.draw_crop_box(ax, obj.mirror_bool && ~use_extrapolated_data);
