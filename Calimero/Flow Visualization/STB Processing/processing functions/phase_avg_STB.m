@@ -152,6 +152,9 @@ lift_before_std = struct();
 drag_before_std = struct();
 lift_vel_before_std = zeros(1,num_bins);
 drag_vel_before_std = zeros(1,num_bins);
+% BA wake power (wake_power_frames): per frame, then averaged per bin
+power_before_avg = zeros(1,num_bins);
+power_before_std = zeros(1,num_bins);
 fields = get_STB_processing_fields();
 
 % Optional outputs (default on if the caller didn't set them)
@@ -303,6 +306,8 @@ for i = 1:num_bins
         drag_vel_before_avg(i) = B.drag_vel;
         lift_vel_before_std(i) = B.lift_vel_std;
         drag_vel_before_std(i) = B.drag_vel_std;
+        power_before_avg(i) = B.power;
+        power_before_std(i) = B.power_std;
     end
 
     t_stage.import = t_stage.import + B.t.import;
@@ -343,13 +348,15 @@ if ~bools.turbine
     end
     lift_vel_before_avg = HR.scalars.lift_vel;
     drag_vel_before_avg = HR.scalars.drag_vel;
+    power_before_avg = HR.scalars.power;
 
     % SD about the fit replaces the SD about the bin mean (S.hr is set
     % below, from HR.info)
     hr_bin_before_std = struct('lift_before_std', lift_before_std, ...
         'drag_before_std', drag_before_std, ...
         'lift_vel_before_std', lift_vel_before_std, ...
-        'drag_vel_before_std', drag_vel_before_std);
+        'drag_vel_before_std', drag_vel_before_std, ...
+        'power_before_std', power_before_std);
     for f = 1:length(lift_fields)
         lift_before_std.(lift_fields{f}) = HR.scalar_std_phase.lift.(lift_fields{f});
     end
@@ -358,6 +365,7 @@ if ~bools.turbine
     end
     lift_vel_before_std = HR.scalar_std_phase.lift_vel;
     drag_vel_before_std = HR.scalar_std_phase.drag_vel;
+    power_before_std = HR.scalar_std_phase.power;
 end
 
 % The fitted fields sit exactly at the bin centres
@@ -410,6 +418,9 @@ S.lift_vel_before_avg = lift_vel_before_avg; S.drag_vel_before_avg = drag_vel_be
 % their frame-to-frame standard deviation within each bin (same nesting)
 S.lift_before_std = lift_before_std; S.drag_before_std = drag_before_std;
 S.lift_vel_before_std = lift_vel_before_std; S.drag_vel_before_std = drag_vel_before_std;
+% BA wake power (power of each frame averaged per bin, so it includes the
+% frame-to-frame fluctuations) and its frame-to-frame SD
+S.power_before_avg = power_before_avg; S.power_before_std = power_before_std;
 end
 
 % Save: shared file (DAQ, binning, grid, frames) and this method's flow
@@ -524,6 +535,7 @@ if ~opts.turbine
     F = prepare_STB_wake_field(L, y, z, print_dim_bool, data, x_conv, bounds); % trimming fields
     [lift_vals, drag_vals] = get_wake_lift(speed, L, F, true, rho_act);
     [lift_vel_vals, drag_vel_vals] = get_wake_lift(speed, L, F, false, rho_act);
+    power_vals = wake_power_frames(F, rho_act); % BA wake power, 1 x frames
     clear F
 
     % SD: frame-to-frame scatter of the per-frame values (each frame's
@@ -545,6 +557,8 @@ if ~opts.turbine
     B.drag_vel = mean(drag_vel_vals(:), "omitnan");
     B.lift_vel_std = std(per_frame(lift_vel_vals, n), 0, "omitnan");
     B.drag_vel_std = std(per_frame(drag_vel_vals, n), 0, "omitnan");
+    B.power = mean(power_vals, "omitnan");
+    B.power_std = std(power_vals, 0, "omitnan");
 
     if use_hr
         B.frames.phi = reshape(bin_frame_pos, 1, []);
@@ -556,6 +570,7 @@ if ~opts.turbine
         end
         B.frames.vals.lift_vel = per_frame(lift_vel_vals, n);
         B.frames.vals.drag_vel = per_frame(drag_vel_vals, n);
+        B.frames.vals.power = power_vals;
     end
 end
 B.t.forces = toc(t0);

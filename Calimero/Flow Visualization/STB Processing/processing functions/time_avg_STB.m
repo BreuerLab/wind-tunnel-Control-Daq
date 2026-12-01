@@ -144,6 +144,7 @@ function S = time_avg_STB(file_path, U, L, save_filepath_local, PIV_case_name, n
     end
     lift_vel_frames = NaN(1, num_images); % velocity-only lift (u*w)
     drag_vel_frames = NaN(1, num_images); % velocity-only drag
+    power_frames = NaN(1, num_images);    % wake power (wake_power_frames)
     for g = 1:numel(accs)
         idx = accs{g}.frames;
         for f = 1:length(lift_fields)
@@ -154,6 +155,7 @@ function S = time_avg_STB(file_path, U, L, save_filepath_local, PIV_case_name, n
         end
         lift_vel_frames(idx) = accs{g}.lift_vel;
         drag_vel_frames(idx) = accs{g}.drag_vel;
+        power_frames(idx) = accs{g}.power;
     end
     clear accs
 
@@ -194,6 +196,9 @@ function S = time_avg_STB(file_path, U, L, save_filepath_local, PIV_case_name, n
     S.lift_before_avg = lift_before_avg; S.drag_before_avg = drag_before_avg;
     S.lift_vel_before_avg = mean(lift_vel_frames, "omitnan");
     S.drag_vel_before_avg = mean(drag_vel_frames, "omitnan");
+    % BA wake power: power of each frame averaged over the frames, so it
+    % includes the fluctuations the power of the mean field leaves out
+    S.power_before_avg = mean(power_frames, "omitnan");
 
     % Standard error of each BA mean: frame-to-frame SD / sqrt(frames),
     % same nesting (*_before_se). Used for the error bars in timeAvg_UI.
@@ -208,6 +213,7 @@ function S = time_avg_STB(file_path, U, L, save_filepath_local, PIV_case_name, n
     S.lift_before_se = lift_before_se; S.drag_before_se = drag_before_se;
     S.lift_vel_before_se = std_error(lift_vel_frames);
     S.drag_vel_before_se = std_error(drag_vel_frames);
+    S.power_before_se = std_error(power_frames);
 
     % Save the entire structure
     t0 = tic;
@@ -264,6 +270,7 @@ if isempty(acc)
     acc.frames = [];
     acc.lift = struct(); acc.drag = struct();
     acc.lift_vel = []; acc.drag_vel = [];
+    acc.power = [];
     if opts.calc_Q_inst
         acc.Q_sum = repmat({zeros(grid_size)}, 1, 4);
         acc.Q_n = zeros(grid_size);
@@ -277,12 +284,14 @@ t0 = tic;
 F = prepare_STB_wake_field(L, y, z, print_dim_bool, data, 0, bounds); % trimming
 [lift, drag] = get_wake_lift(speed, L, F, true, density);
 [lift_vel, drag_vel] = get_wake_lift(speed, L, F, false, density); % velocity only
+power_vals = wake_power_frames(F, density); % BA wake power, 1 x frames
 clear F
 acc.frames = [acc.frames, frames(:)'];
 acc.lift = append_per_frame(acc.lift, lift, n);
 acc.drag = append_per_frame(acc.drag, drag, n);
 acc.lift_vel = [acc.lift_vel, per_frame(lift_vel, n)];
 acc.drag_vel = [acc.drag_vel, per_frame(drag_vel, n)];
+acc.power = [acc.power, power_vals];
 acc.t.forces = acc.t.forces + toc(t0);
 
 % Sums over the frames that have data, per point
