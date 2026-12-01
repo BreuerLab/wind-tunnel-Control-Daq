@@ -357,7 +357,8 @@ classdef timeAvg_UI < handle
             end
             obj.set_unc_mask_bound();
             obj.crop_box_bool = false;
-            obj.crop_box = [-1.4 1.4 -3.5 -1.2];
+            % obj.crop_box = [-1.4 1.4 -3.5 -1.2];
+            obj.crop_box = [-1 1 -3.5 -1.4];
             obj.set_crop_box_bound();
 
             % Search through files in path to get types and speeds.

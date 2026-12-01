@@ -39,8 +39,8 @@ a.dynamic_plotting();
 % c.dynamic_plotting();
 
 % % GUI for plotting time averaged quantities
-% d = timeAvg_UI(data_file_path);
-% d.dynamic_plotting();
+d = timeAvg_UI(data_file_path);
+d.dynamic_plotting();
 
 % ----------------------------------------------
 % Diagnostic recommendations from Claude
