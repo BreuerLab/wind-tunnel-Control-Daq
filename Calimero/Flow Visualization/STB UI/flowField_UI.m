@@ -367,6 +367,11 @@ properties
     % (fraction of U) at std_contour_levels
     std_contour_bool;
     std_contour_levels;
+    % Std mask preview: outline of the region timeAvg_UI's Std mask keeps
+    % (threshold std_mask_pct % of U, 0 = off; mode "threshold" / "outer"),
+    % built as get_PIV_force does on the default_trim_bounds window
+    std_mask_pct;
+    std_mask_mode;
     % 2D time avg / phase avg movie: black dot at the centroid of the
     % plotted field (field_centroid), computed live
     centroid_bool;
@@ -525,6 +530,8 @@ methods
         obj.unc_contour_levels = 1:4; % % of freestream
         obj.std_contour_bool = false;
         obj.std_contour_levels = 0.01:0.01:0.05; % fraction of freestream
+        obj.std_mask_pct = 0; % off
+        obj.std_mask_mode = "outer";
         obj.centroid_bool = false;
         b_def = default_trim_bounds();
         obj.centroid_unc_pct = 100 * b_def.unc_mask; % starts as the forces use it
@@ -1842,11 +1849,11 @@ methods
 
         % Uncertainty isolines on the 2D plots (types 1-4), like Unc Mask
         % for the 3D plot
-        unc_cen_grid = uigridlayout(sidebar_grid, [4, 2]);
+        unc_cen_grid = uigridlayout(sidebar_grid, [5, 2]);
         unc_cen_grid.Layout.Row = 17;
         unc_cen_grid.Layout.Column = 1;
         unc_cen_grid.ColumnWidth = {'1x', '1x'};
-        unc_cen_grid.RowHeight = {30, 30, 30, 52};
+        unc_cen_grid.RowHeight = {30, 30, 30, 30, 52};
         unc_cen_grid.Padding = [0 0 0 0];
         unc_cen_grid.ColumnSpacing = 4;
         unc_cen_grid.RowSpacing = 4;
@@ -1890,9 +1897,50 @@ methods
             " of the freestream speed";
         std_contour_button.ValueChangedFcn = @(src, event) std_contour_change(src, event, plot_area_panel);
 
+        % Std mask preview: threshold (% of U, 0 = off) and mode, as
+        % timeAvg_UI's Live Calc "Std of u" mask
+        std_mask_grid = uigridlayout(unc_cen_grid, [1, 4]);
+        std_mask_grid.Layout.Row = 3;
+        std_mask_grid.Layout.Column = [1 2];
+        std_mask_grid.ColumnWidth = {'fit', 42, 14, '1x'};
+        std_mask_grid.RowHeight = {'1x'};
+        std_mask_grid.Padding = [0 0 0 0];
+        std_mask_grid.ColumnSpacing = 3;
+
+        std_mask_label = uilabel(std_mask_grid);
+        std_mask_label.Layout.Row = 1;
+        std_mask_label.Layout.Column = 1;
+        std_mask_label.Text = "Std mask";
+
+        std_mask_field = uieditfield(std_mask_grid, "numeric");
+        std_mask_field.Layout.Row = 1;
+        std_mask_field.Layout.Column = 2;
+        std_mask_field.Limits = [0 Inf];
+        std_mask_field.Value = obj.std_mask_pct;
+        std_mask_field.HorizontalAlignment = 'center';
+        std_mask_field.Tooltip = "Std mask threshold, % of the freestream speed (3 = the 0.03 Std Contour; 0 = off). " + ...
+            "Outlines in red the region timeAvg_UI's Live Calc mask (mask: Std of u) keeps, built from the time avg " + ...
+            "of the phase std of u on the default_trim_bounds window, as get_PIV_force does";
+        std_mask_field.ValueChangedFcn = @(src, event) std_mask_change(src, event, plot_area_panel);
+
+        std_mask_pct_label = uilabel(std_mask_grid);
+        std_mask_pct_label.Layout.Row = 1;
+        std_mask_pct_label.Layout.Column = 3;
+        std_mask_pct_label.Text = '%';
+
+        std_mask_mode_dropdown = uidropdown(std_mask_grid);
+        std_mask_mode_dropdown.Layout.Row = 1;
+        std_mask_mode_dropdown.Layout.Column = 4;
+        std_mask_mode_dropdown.Items = ["All above", "Outside largest"];
+        std_mask_mode_dropdown.ItemsData = ["threshold", "outer"];
+        std_mask_mode_dropdown.Value = obj.std_mask_mode;
+        std_mask_mode_dropdown.Tooltip = "All above threshold: mask every point above it. Outside largest contour: " + ...
+            "mask only what lies outside the largest region enclosed by the threshold contour (as timeAvg_UI's mode)";
+        std_mask_mode_dropdown.ValueChangedFcn = @(src, event) std_mask_change(src, event, plot_area_panel);
+
         % Centroid uncertainty mask threshold (% of freestream, 0 = off)
         cen_unc_grid = uigridlayout(unc_cen_grid, [1, 3]);
-        cen_unc_grid.Layout.Row = 3;
+        cen_unc_grid.Layout.Row = 4;
         cen_unc_grid.Layout.Column = [1 2];
         cen_unc_grid.ColumnWidth = {'1x', 46, 14};
         cen_unc_grid.RowHeight = {'1x'};
@@ -1922,7 +1970,7 @@ methods
 
         % Crop Box for the centroid (same box as the 3D plot's): points in
         % the box carry no weight, like the uncertainty mask
-        crop_ctrls(2) = make_crop_controls(unc_cen_grid, 4, [1 2], ...
+        crop_ctrls(2) = make_crop_controls(unc_cen_grid, 5, [1 2], ...
             "Draw the y-z box beside it on the plot (solid black) and leave it out of the centroid " + ...
             "(e.g. the wake of the robot's wires), together with the uncertainty mask; the kept region is outlined. y from the mirror centreline, " + ...
             "z as plotted, in chords. Same box as the 3D plot's Crop Box");
@@ -2279,10 +2327,12 @@ methods
             if ismember(obj.plot_type, obj.plot_types(1:4))
                 unc_contour_button.Visible = "on";
                 std_contour_button.Visible = "on";
-                row_heights{17} = 30 + 30 + unc_cen_grid.RowSpacing;
+                std_mask_grid.Visible = "on";
+                row_heights{17} = 30 + 30 + 30 + 2 * unc_cen_grid.RowSpacing;
             else
                 unc_contour_button.Visible = "off";
                 std_contour_button.Visible = "off";
+                std_mask_grid.Visible = "off";
                 row_heights{17} = 0;
             end
             % Save Movie: the 2D movies (phase avg / phase std) and both 3D
@@ -2296,13 +2346,13 @@ methods
                 centroid_button.Visible = "on";
                 cen_unc_grid.Visible = "on";
                 crop_grid_2D.Visible = "on";
-                unc_cen_grid.RowHeight = {30, 30, 30, 52};
-                row_heights{17} = 30 + 30 + 30 + 52 + 3 * unc_cen_grid.RowSpacing;
+                unc_cen_grid.RowHeight = {30, 30, 30, 30, 52};
+                row_heights{17} = 30 + 30 + 30 + 30 + 52 + 4 * unc_cen_grid.RowSpacing;
             else
                 centroid_button.Visible = "off";
                 cen_unc_grid.Visible = "off";
                 crop_grid_2D.Visible = "off";
-                unc_cen_grid.RowHeight = {30, 30, 0, 0};
+                unc_cen_grid.RowHeight = {30, 30, 30, 0, 0};
             end
             sidebar_grid.RowHeight = row_heights;
         end
@@ -2329,6 +2379,12 @@ methods
         function std_contour_change(src, ~, plot_panel)
             obj.std_contour_bool = src.Value;
             src.BackgroundColor = obj.get_button_color(obj.std_contour_bool);
+            obj.update_plot(plot_panel);
+        end
+
+        function std_mask_change(~, ~, plot_panel)
+            obj.std_mask_pct = std_mask_field.Value;
+            obj.std_mask_mode = string(std_mask_mode_dropdown.Value);
             obj.update_plot(plot_panel);
         end
 
@@ -4409,6 +4465,57 @@ methods (Access = private)
         ax.CLim = cl;
     end
 
+    % Region kept by the Live Calc Std mask (timeAvg_UI, mask: Std of u)
+    % for this case: the std of u (std_var, all planes as loaded) trimmed
+    % to the default_trim_bounds window (old flapper bounds for old flapper
+    % cases) with trim_vel_field and masked with unc_mask_region at
+    % std_mask_pct / std_mask_mode, as get_PIV_force does. Returned in
+    % plotted coordinates (y as plotted, mirrored about the centreline when
+    % the plot is mirrored; z as plotted): struct y, z, keep ([] if none).
+    function out = get_std_mask_outline(obj, d, std_var, case_files, mirrored)
+        out = [];
+        b = old_flapper_compat("trim_bounds_for", stb_name(case_files), default_trim_bounds());
+        [y_tr, z_tr, s_tr] = trim_vel_field(d.y, d.z, d.(std_var), b);
+        mask = unc_mask_region(s_tr, obj.std_mask_pct / 100, obj.std_mask_mode);
+        if isempty(mask) || numel(y_tr) < 4
+            return
+        end
+        keep = double(~mask);
+        fprintf("Std mask (%s, %g%% of U, %s): %.1f%% of the trim window masked\n", ...
+            std_var, obj.std_mask_pct, obj.std_mask_mode, 100 * mean(mask(:)));
+        % trim_vel_field: y from y_cen (y >= 0 half only), z from z_cen
+        y_p = y_tr + b.y_cen;
+        z_p = z_tr + b.z_cen;
+        if mirrored
+            % plotted y is from the mirror centreline, both halves shown
+            y_p = y_p - obj.mirror_center_y;
+            first = 1 + (abs(y_p(1, 1)) < 1e-9); % centre row once
+            y_p = [-flip(y_p(first:end, :), 1); y_p];
+            z_p = [flip(z_p(first:end, :), 1); z_p];
+            keep = [flip(keep(first:end, :), 1); keep];
+        end
+        out = struct('y', y_p, 'z', z_p, 'keep', keep);
+    end
+
+    % Solid red outline of the region the Std mask keeps (0.5 contour of
+    % the kept / masked indicator); colour and axis limits kept
+    function draw_std_mask_outline(~, ax, m)
+        if isempty(m)
+            return
+        end
+        cl = ax.CLim;
+        xl = ax.XLim;
+        yl = ax.YLim;
+        hold(ax, 'on');
+        [~, hc] = contour(ax, m.y, m.z, m.keep, [0.5 0.5], ...
+            'LineColor', 'r', 'LineStyle', '-', 'LineWidth', 1.8);
+        hc.Tag = "std_mask";
+        hold(ax, 'off');
+        ax.CLim = cl;
+        ax.XLim = xl;
+        ax.YLim = yl;
+    end
+
     % Centroid of a plotted 2D field F on the (y, z) grid. Weight: the
     % departure from the plot's background value (zero = 0, or -1 / 1 for
     % the velocities, as PIV_plot centres the colormap), keeping only the
@@ -5093,7 +5200,10 @@ methods (Access = private)
         % cases: the std over all frames, as their time avg of phase std
         % plot), not on the extrapolated grid
         draw_std_contours = obj.std_contour_bool && ismember(plot_idx, 1:4) && ~use_extrapolated_data;
-        if draw_std_contours
+        % Std mask preview (outline of the region the Live Calc Std mask
+        % keeps), same plots
+        draw_std_mask = obj.std_mask_pct > 0 && ismember(plot_idx, 1:4) && ~use_extrapolated_data;
+        if draw_std_contours || draw_std_mask
             if using_time_avg_file
                 std_contour_var = string(obj.time_std_var_name_dict('u'));
             else
@@ -5430,6 +5540,18 @@ methods (Access = private)
                 fprintf("Std Contours: %s not in this file\n", std_contour_var);
             end
         end
+        % Std mask region, as get_PIV_force builds it (default_trim_bounds
+        % window, old flapper bounds for old flapper cases), in plotted
+        % coordinates
+        std_mask_plot = [];
+        if draw_std_mask
+            if isfield(d, std_contour_var)
+                std_mask_plot = obj.get_std_mask_outline(d, std_contour_var, case_files, ...
+                    obj.mirror_bool && ~use_extrapolated_data);
+            else
+                fprintf("Std mask: %s not in this file\n", std_contour_var);
+            end
+        end
 
         unc_centroid = unc_field;
         if ~draw_unc_contours
@@ -5537,6 +5659,7 @@ methods (Access = private)
             end
             obj.draw_unc_contours(ax, y, z, unc_field);
             obj.draw_std_contours(ax, y, z, std_field);
+            obj.draw_std_mask_outline(ax, std_mask_plot);
             obj.draw_crop_box(ax, obj.mirror_bool && ~use_extrapolated_data);
             if show_centroid
                 [yc, zc] = obj.field_centroid(y, z, mean_val, params.zero, cen_mask);
@@ -5552,6 +5675,7 @@ methods (Access = private)
             PIV_plot(y, z, mean_val, params, ax);
             obj.draw_unc_contours(ax, y, z, unc_field);
             obj.draw_std_contours(ax, y, z, std_field);
+            obj.draw_std_mask_outline(ax, std_mask_plot);
         elseif plot_idx == 2 || plot_idx == 4
 
         params.clims = var_clims;
@@ -5566,6 +5690,7 @@ methods (Access = private)
         % time averaged, so the isolines stay put while the movie plays
         obj.draw_unc_contours(ax, y, z, unc_field);
         obj.draw_std_contours(ax, y, z, std_field);
+        obj.draw_std_mask_outline(ax, std_mask_plot);
         if plot_idx == 2
             % drawn once, stays while the movie plays
             obj.draw_crop_box(ax, obj.mirror_bool && ~use_extrapolated_data);

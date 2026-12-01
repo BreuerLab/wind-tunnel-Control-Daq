@@ -37,13 +37,9 @@ file_stem = stb_name(file_name);
 bounds = old_flapper_compat("trim_bounds_for", file_stem, bounds);
 
 file_vars = string(stb_who(file_name));
-if ismember("mean_uncTot", file_vars)
-    unc_name = "mean_uncTot";
-elseif ismember("uncTot_phase_avg", file_vars)
-    unc_name = "uncTot_phase_avg";
-else
-    unc_name = "";
-end
+% field the mask is built from: total uncertainty, or the std of u
+% (bounds.unc_mask_source, see stb_mask_var); unc_name below is that field
+unc_name = stb_mask_var(file_vars, bounds);
 % centre plane only, cached between calls (stb_load_centre), so changing
 % the Live Calc bounds doesn't read the files again; the uncertainty is
 % kept as its mean over the phase bins, all unc_mask_region uses

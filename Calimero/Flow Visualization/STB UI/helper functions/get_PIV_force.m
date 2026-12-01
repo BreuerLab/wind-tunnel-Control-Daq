@@ -94,6 +94,20 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
         % doesn't read the files again
         t_stage = tic;
         d = stb_load_centre(file_name, vars{:});
+        % Std mask (bounds.unc_mask_source = "std"): the mask is built from
+        % the std of u instead of the uncertainty (which is still passed to
+        % get_wake_lift as D.unc); kept as its mean over the bins, all
+        % unc_mask_region uses
+        mask_name = "";
+        if isfield(bounds, 'unc_mask_source') && lower(string(bounds.unc_mask_source)) == "std" && ...
+                isfield(bounds, 'unc_mask') && ~isempty(bounds.unc_mask) && bounds.unc_mask > 0
+            mask_name = stb_mask_var(stb_who(file_name), bounds, avg_type);
+            if mask_name == ""
+                warning("get_PIV_force:noStd", "%s: no std of u for the Std mask; no mask applied", stb_name(file_name))
+            else
+                d_mask = stb_load_centre(file_name, char(mask_name), "BinMean", mask_name);
+            end
+        end
         t_load = toc(t_stage);
         switch avg_type
             case 0
@@ -208,6 +222,11 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
     [~, ~, vortZ_tr] = trim_vel_field(y, z, vortZ_tr, bounds);
     end
     [~, ~, unc_tr] = trim_vel_field(y, z, unc_tr, bounds);
+    % field the mask is built from: the uncertainty, or the std of u
+    mask_tr = unc_tr;
+    if mask_name ~= ""
+        [~, ~, mask_tr] = trim_vel_field(y, z, d_mask.(mask_name), bounds);
+    end
     
     % Fill holes in the (averaged) velocity field by Laplace interpolation
     % from surrounding data, plane by plane. A global median fill puts
@@ -248,14 +267,19 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
 
     % Uncertainty mask (bounds.unc_mask / unc_mask_mode, defaults in
     % default_trim_bounds): masked points add nothing to the forces (see
-    % apply_unc_mask, unc_mask_region)
+    % apply_unc_mask, unc_mask_region). With unc_mask_source = "std" it is
+    % built from the std of u (mask_tr) instead; with "std" and no std in
+    % the file, no mask
     unc_thresh = [];
     unc_mode = "threshold";
     if isfield(bounds, 'unc_mask'), unc_thresh = bounds.unc_mask; end
     if isfield(bounds, 'unc_mask_mode'), unc_mode = bounds.unc_mask_mode; end
     % Crop Box (bounds.crop_box, e.g. timeAvg_UI): merged with the mask
     crop = crop_box_region(y_tr, z_tr, bounds);
-    [D, mask] = apply_unc_mask(D, unc_tr, unc_thresh, unc_mode, crop);
+    if isfield(bounds, 'unc_mask_source') && lower(string(bounds.unc_mask_source)) == "std" && mask_name == ""
+        unc_thresh = [];
+    end
+    [D, mask] = apply_unc_mask(D, mask_tr, unc_thresh, unc_mode, crop);
     t_mask = toc(t_stage); % (includes the frozen-flow gradients, if any)
     t_stage = tic;
     
