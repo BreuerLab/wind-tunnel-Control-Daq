@@ -12,6 +12,7 @@ classdef phaseAvg_UI < handle
         OLD_FLAPPER_SOURCE_MODE = "old flapper";
         NEW_FLAPPER_SOURCE_MODE = "new flapper";
         DEFAULT_VERSION_LABEL = "default";
+        DIST_COMP_PLACEHOLDER = "Select case (Distance Comp)";
         % particle-track method the HRPP button selects (particle pool fit
         % with harmonic regression, as in timeAvg_UI / flowField_UI)
         HRPP_METHOD = "particle_pool_hr20";
@@ -271,6 +272,13 @@ properties
     % Curves currently displayed on plot
     plot_curves;
 
+    % boolean, Distance Comp on (dropdown of amplitude / frequency cases
+    % that fills the case list with every downstream position)
+    dist_comp;
+    % Strouhal number of each Distance Comp case, cached as it loads
+    % files: "<source mode>|<amp>deg_<freq>Hz" -> St
+    dist_comp_st_cache;
+
     distance_labels;
     distance_type_dict;
     type_distance_dict
@@ -319,6 +327,8 @@ methods
         obj.corr_bool = false;
         obj.separate_y_axis_bool = false;
         obj.mean_subtraction_bool = false;
+        obj.dist_comp = false;
+        obj.dist_comp_st_cache = containers.Map('KeyType', 'char', 'ValueType', 'double');
 
         obj.load_cell_dict = containers.Map(cellstr(obj.load_cell_types), cellstr(obj.load_cell_names));
 
@@ -376,9 +386,9 @@ methods
             option_panel.Scrollable = "on";
         end
 
-        sidebar_grid = uigridlayout(option_panel, [20, 1]);
+        sidebar_grid = uigridlayout(option_panel, [22, 1]);
         sidebar_grid.ColumnWidth = {'1x'};
-        sidebar_grid.RowHeight = {30, 30, 30, 30, 30, 30, 30, 110, 30, 380, 30, 0, 30, 30, 30, 30, 24, 30, 30, 30};
+        sidebar_grid.RowHeight = {30, 30, 30, 30, 30, 30, 30, 110, 30, 30, 30, 380, 30, 0, 30, 30, 30, 30, 24, 30, 30, 30};
         sidebar_grid.Padding = [10 10 10 10];
         sidebar_grid.RowSpacing = 6;
         if isprop(sidebar_grid, "Scrollable")
@@ -419,6 +429,7 @@ methods
         d4.Layout.Column = 1;
         obj.update_version_dropdown(d4);
 
+        % (dist_comp_dropdown is made further down; source_change refreshes it)
         source_dropdown.ValueChangedFcn = @(src, event) source_change(src, event, d1, d2, d3, d4, plot_panel);
         d1.ValueChangedFcn = @(src, event) type_change(src, event, d2, d3, d4);
         d2.ValueChangedFcn = @(src, event) freq_change(src, event, d3, d4);
@@ -502,8 +513,32 @@ methods
         b33.BackgroundColor = [1 1 1];
         b33.ButtonPushedFcn = @(src, event) clearList(src, event, plot_panel, lbox);
 
+        % Distance Comp: when on, the dropdown below lists each
+        % amplitude / frequency case (e.g. 20deg_2Hz), sorted by Strouhal
+        % number; picking one fills the case list with that case at every
+        % downstream position (x1, x2, ...)
+        dist_comp_button = uibutton(sidebar_grid, "state");
+        dist_comp_button.Layout.Row = 10;
+        dist_comp_button.Layout.Column = 1;
+        dist_comp_button.Text = "Distance Comp";
+        dist_comp_button.FontSize = 15;
+        dist_comp_button.Tooltip = "Compare one amplitude / frequency case across downstream positions";
+        dist_comp_button.BackgroundColor = obj.get_button_color(false);
+
+        dist_comp_dropdown = uidropdown(sidebar_grid);
+        dist_comp_dropdown.Layout.Row = 11;
+        dist_comp_dropdown.Layout.Column = 1;
+        dist_comp_dropdown.Items = obj.DIST_COMP_PLACEHOLDER;
+        dist_comp_dropdown.ItemsData = "";
+        dist_comp_dropdown.Value = "";
+        dist_comp_dropdown.Enable = "off";
+        dist_comp_dropdown.Tooltip = "Case (amplitude, frequency) to plot at every downstream position. St from the measured wingbeat frequency and wind speed, averaged over the positions";
+
+        dist_comp_button.ValueChangedFcn = @(src, event) dist_comp_change(src, event, dist_comp_dropdown);
+        dist_comp_dropdown.ValueChangedFcn = @(src, event) dist_comp_case_change(src, event, plot_panel, lbox);
+
         param_panel = uipanel(sidebar_grid);
-        param_panel.Layout.Row = 10;
+        param_panel.Layout.Row = 12;
         param_panel.Layout.Column = 1;
         param_panel.Title = "Plot Parameters";
         param_panel.TitlePosition = 'centertop';
@@ -640,14 +675,14 @@ methods
         var_type_dropdown.ValueChangedFcn = @(src, event) updateVariableType(src, event, plot_panel, var_dropdowns);
 
         load_cell_toggle = uibutton(sidebar_grid, "state");
-        load_cell_toggle.Layout.Row = 11;
+        load_cell_toggle.Layout.Row = 13;
         load_cell_toggle.Layout.Column = 1;
         load_cell_toggle.Text = phaseAvg_UI.get_button_text(false, "Load Cell");
         load_cell_toggle.FontSize = 18;
         load_cell_toggle.BackgroundColor = [1 1 1];
 
         load_cell_panel = uipanel(sidebar_grid);
-        load_cell_panel.Layout.Row = 12;
+        load_cell_panel.Layout.Row = 14;
         load_cell_panel.Layout.Column = 1;
         load_cell_panel.Title = "Load Cell";
         load_cell_panel.TitlePosition = 'centertop';
@@ -684,7 +719,7 @@ methods
         load_cell_toggle.ValueChangedFcn = @(src, event) load_cell_toggle_change(src, event, load_cell_panel);
 
         b77 = uibutton(sidebar_grid, "state");
-        b77.Layout.Row = 13;
+        b77.Layout.Row = 15;
         b77.Layout.Column = 1;
         b77.Text = "Live Calculate";
         b77.FontSize = 18;
@@ -692,7 +727,7 @@ methods
         b77.ValueChangedFcn = @(src, event) calc_change(src, event, plot_panel);
 
         align_std_grid = uigridlayout(sidebar_grid, [1, 2]);
-        align_std_grid.Layout.Row = 14;
+        align_std_grid.Layout.Row = 16;
         align_std_grid.Layout.Column = 1;
         align_std_grid.ColumnWidth = {'1x', '1x'};
         align_std_grid.RowHeight = {'1x'};
@@ -720,7 +755,7 @@ methods
         b88.ValueChangedFcn = @(src, event) align_change(src, event, plot_panel, corr_button);
 
         y_mean_grid = uigridlayout(sidebar_grid, [1, 2]);
-        y_mean_grid.Layout.Row = 15;
+        y_mean_grid.Layout.Row = 17;
         y_mean_grid.Layout.Column = 1;
         y_mean_grid.ColumnWidth = {'1x', '1x'};
         y_mean_grid.Padding = [0 0 0 0];
@@ -747,7 +782,7 @@ methods
         % shaded +/- 1 SD band around load cell and BA PIV force curves
         % next to it: which band the HRPP curves get (hrpp_err_method)
         std_grid = uigridlayout(sidebar_grid, [1, 2]);
-        std_grid.Layout.Row = 16;
+        std_grid.Layout.Row = 18;
         std_grid.Layout.Column = 1;
         std_grid.ColumnWidth = {'1x', '1x'};
         std_grid.RowHeight = {'1x'};
@@ -777,25 +812,25 @@ methods
         hrpp_err_dropdown.ValueChangedFcn = @(src, event) hrpp_err_change(src, event, plot_panel);
 
         fnl = uilabel(sidebar_grid);
-        fnl.Layout.Row = 17;
+        fnl.Layout.Row = 19;
         fnl.Layout.Column = 1;
         fnl.HorizontalAlignment = "center";
         fnl.Text = "File Name";
 
         ef = uieditfield(sidebar_grid);
-        ef.Layout.Row = 18;
+        ef.Layout.Row = 20;
         ef.Layout.Column = 1;
         ef.Placeholder = "test";
 
         % Button to export data on plot to .mat file
         b10 = uibutton(sidebar_grid);
-        b10.Layout.Row = 19;
+        b10.Layout.Row = 21;
         b10.Layout.Column = 1;
         b10.Text = "Export Data";
         b10.ButtonPushedFcn = @(src, event) exportData(src, event, ef);
 
         b4 = uibutton(sidebar_grid);
-        b4.Layout.Row = 20;
+        b4.Layout.Row = 22;
         b4.Layout.Column = 1;
         b4.Text = "Save Fig";
         b4.FontSize = 18;
@@ -823,6 +858,49 @@ methods
             obj.update_frequency_dropdown(freq_dropdown);
             obj.update_amp_dropdown(amp_dropdown);
             obj.update_version_dropdown(version_dropdown);
+            if obj.dist_comp
+                refresh_dist_comp_dropdown(dist_comp_dropdown);
+            end
+            obj.update_plot(plot_panel);
+        end
+
+        % Distance Comp on: list the source's amplitude / frequency cases
+        % (sorted by St) in the dropdown. Off: grey it out, keep the list
+        function dist_comp_change(src, ~, dist_comp_dropdown)
+            obj.dist_comp = src.Value;
+            src.BackgroundColor = obj.get_button_color(obj.dist_comp);
+            if obj.dist_comp
+                refresh_dist_comp_dropdown(dist_comp_dropdown);
+            else
+                dist_comp_dropdown.Enable = "off";
+            end
+        end
+
+        function refresh_dist_comp_dropdown(dist_comp_dropdown)
+            groups = obj.get_dist_comp_groups();
+            dist_comp_dropdown.Items = [obj.DIST_COMP_PLACEHOLDER; groups.label];
+            dist_comp_dropdown.ItemsData = [""; groups.key];
+            dist_comp_dropdown.Value = "";
+            dist_comp_dropdown.Enable = "on";
+        end
+
+        % Replace the case list with the picked case at every downstream
+        % position (with the RPCA / HR / HRPP variant currently selected)
+        function dist_comp_case_change(src, ~, plot_panel, lbox)
+            key = string(src.Value);
+            if key == ""
+                return
+            end
+            [amp, freq] = obj.parse_dist_comp_key(key);
+            [types, versions] = obj.get_dist_comp_cases(amp, freq);
+
+            case_names = strings(1, numel(types));
+            for n = 1:numel(types)
+                case_names(n) = obj.get_list_case_name(types(n), amp, freq, versions(n));
+            end
+
+            lbox.Items = cellstr(case_names);
+            obj.selection = case_names;
             obj.update_plot(plot_panel);
         end
 
@@ -1032,10 +1110,10 @@ methods
             row_heights = sidebar_grid.RowHeight;
             if src.Value
                 load_cell_panel.Visible = "on";
-                row_heights{12} = 125;
+                row_heights{14} = 125;
             else
                 load_cell_panel.Visible = "off";
-                row_heights{12} = 0;
+                row_heights{14} = 0;
             end
             sidebar_grid.RowHeight = row_heights;
         end
@@ -1074,20 +1152,8 @@ methods
 
             for n = 1:length(matching_indices)
                 cur_idx = matching_indices(n);
-                case_name = selection_types(cur_idx) + "_" + string(selection_amps(cur_idx)) +...
-                    "deg_" + string(selection_freqs(cur_idx)) + "Hz" +...
-                    obj.get_version_suffix(selection_versions(cur_idx));
-                % same order phase_avg_STB saves them: <version>_hr_RPCA;
-                % HRPP: <version>_<HRPP_METHOD>
-                if obj.HRPP
-                    case_name = case_name + "_" + obj.HRPP_METHOD;
-                end
-                if obj.HR && ~obj.HRPP
-                    case_name = case_name + "_hr";
-                end
-                if obj.RPCA && ~obj.HRPP
-                    case_name = case_name + "_RPCA";
-                end
+                case_name = obj.get_list_case_name(selection_types(cur_idx),...
+                    selection_amps(cur_idx), selection_freqs(cur_idx), selection_versions(cur_idx));
 
                 if sum(strcmp(string(lbox.Items), case_name)) == 0
                     lbox.Items = [lbox.Items, case_name];
@@ -1524,6 +1590,166 @@ methods (Access = private)
             suffix = "";
         else
             suffix = "_" + version;
+        end
+    end
+
+    % Name of a case in the list of plotted cases, with the RPCA / HR /
+    % HRPP variant currently selected (same order phase_avg_STB saves
+    % them: <version>_hr_RPCA; HRPP: <version>_<HRPP_METHOD>)
+    function case_name = get_list_case_name(obj, type, amp, freq, version)
+        case_name = string(type) + "_" + string(amp) + "deg_" + string(freq) + "Hz" +...
+            obj.get_version_suffix(version);
+        if obj.HRPP
+            case_name = case_name + "_" + obj.HRPP_METHOD;
+        end
+        if obj.HR && ~obj.HRPP
+            case_name = case_name + "_hr";
+        end
+        if obj.RPCA && ~obj.HRPP
+            case_name = case_name + "_RPCA";
+        end
+    end
+
+    % ------------------- Distance Comp -------------------
+    % Wing types of the current source that Distance Comp compares
+    % (body / ring cases left out)
+    function mask = get_dist_comp_type_mask(obj, selection_types)
+        selection_types = string(selection_types);
+        mask = obj.get_source_type_mask(selection_types) &...
+            ~contains(selection_types, "body", "IgnoreCase", true) &...
+            ~contains(selection_types, "ring", "IgnoreCase", true);
+    end
+
+    % Amplitude / frequency cases of the current source, sorted by St:
+    % struct with columns key ("20deg_2Hz"), label ("20deg_2Hz (St: 0.21)"),
+    % amp, freq, St
+    function groups = get_dist_comp_groups(obj)
+        selection_types = string(obj.available_selections(:, 1));
+        selection_amps = cell2mat(obj.available_selections(:, 2));
+        selection_freqs = cell2mat(obj.available_selections(:, 3));
+
+        mask = obj.get_dist_comp_type_mask(selection_types);
+        pairs = unique([selection_amps(mask), selection_freqs(mask)], 'rows');
+
+        n = size(pairs, 1);
+        groups.amp = pairs(:, 1);
+        groups.freq = pairs(:, 2);
+        groups.key = strings(n, 1);
+        groups.St = NaN(n, 1);
+        for i = 1:n
+            groups.key(i) = string(pairs(i, 1)) + "deg_" + string(pairs(i, 2)) + "Hz";
+            groups.St(i) = obj.get_dist_comp_st(pairs(i, 1), pairs(i, 2));
+        end
+
+        % by St (unknown St last), then amplitude, frequency
+        St_sort = groups.St;
+        St_sort(isnan(St_sort)) = inf;
+        [~, order] = sortrows([St_sort, groups.amp, groups.freq]);
+        groups.amp = groups.amp(order);
+        groups.freq = groups.freq(order);
+        groups.key = groups.key(order);
+        groups.St = groups.St(order);
+
+        groups.label = groups.key + " (St: " + compose("%.2f", groups.St) + ")";
+        groups.label(isnan(groups.St)) = groups.key(isnan(groups.St)) + " (St: n/a)";
+    end
+
+    function [amp, freq] = parse_dist_comp_key(~, key)
+        tokens = regexp(char(key), '^([\d.]+)deg_([\d.]+)Hz$', 'tokens', 'once');
+        amp = str2double(tokens{1});
+        freq = str2double(tokens{2});
+    end
+
+    % The case at every downstream position of the current source, in
+    % position order (x1 ... x5, MPS). One version per position: the
+    % default if there is one, otherwise the first (v1, v2, ..., named)
+    function [types, versions] = get_dist_comp_cases(obj, amp, freq)
+        selection_types = string(obj.available_selections(:, 1));
+        selection_amps = cell2mat(obj.available_selections(:, 2));
+        selection_freqs = cell2mat(obj.available_selections(:, 3));
+        selection_versions = string(obj.available_selections(:, 4));
+
+        mask = obj.get_dist_comp_type_mask(selection_types) &...
+            selection_amps == amp & selection_freqs == freq;
+        types = unique(selection_types(mask), 'stable');
+        [~, order] = sort(obj.get_type_sort_order(types));
+        types = types(order);
+        types = types(:)';
+
+        versions = strings(size(types));
+        for i = 1:numel(types)
+            type_versions = obj.sort_version_options(selection_versions(mask & selection_types == types(i)));
+            versions(i) = type_versions(1);
+        end
+    end
+
+    % Strouhal number of an amplitude / frequency case, from each
+    % position's measured wingbeat frequency and wind speed (freq_avg,
+    % U_act * U, as timeAvg_UI's St axis), averaged over the positions.
+    % Falls back to the nominal frequency and wind speed when a file
+    % lacks the measured ones. Cached: the files are read once.
+    function St = get_dist_comp_st(obj, amp, freq)
+        cache_key = char(obj.source_mode + "|" + string(amp) + "deg_" + string(freq) + "Hz");
+        if isKey(obj.dist_comp_st_cache, cache_key)
+            St = obj.dist_comp_st_cache(cache_key);
+            return
+        end
+
+        if freq == 0
+            St = 0;
+            obj.dist_comp_st_cache(cache_key) = St;
+            return
+        end
+
+        [types, versions] = obj.get_dist_comp_cases(amp, freq);
+        St_vals = NaN(1, numel(types));
+        warn_state = warning('off', 'stb_load:varNotFound');
+        cleanup = onCleanup(@() warning(warn_state));
+        for i = 1:numel(types)
+            label = types(i) + "_" + string(amp) + "deg_" + string(freq) + "Hz" + obj.get_version_suffix(versions(i));
+            case_files = obj.find_dist_comp_case_files(label);
+            if isempty(case_files)
+                continue
+            end
+            try
+                d = stb_load(case_files, "U", "U_act", "freq_avg");
+            catch
+                continue
+            end
+            if ~isfield(d, "U")
+                continue
+            end
+            wing_freq = freq;
+            if isfield(d, "freq_avg") && any(isfinite(d.freq_avg(:)))
+                wing_freq = mean(d.freq_avg(isfinite(d.freq_avg)));
+            end
+            wind_speed = d.U;
+            if isfield(d, "U_act") && isfinite(mean(d.U_act(:)))
+                wind_speed = mean(d.U_act(:)) * d.U;
+            end
+            St_vals(i) = freqToSt(wing_freq, wind_speed, amp);
+        end
+
+        St = mean(St_vals, "omitnan");
+        obj.dist_comp_st_cache(cache_key) = St;
+    end
+
+    % Case files of a case label: the label itself (binned files) or, if
+    % only variants of it were processed, the first of them (_hr, _RPCA,
+    % _<HRPP_METHOD>); they share U, U_act and freq_avg
+    function case_files = find_dist_comp_case_files(obj, label)
+        case_files = [];
+        label = char(label);
+        if isKey(obj.phase_case_map, label)
+            case_files = obj.phase_case_map(label);
+            return
+        end
+        variants = string(label) + ["_hr", "_RPCA", "_hr_RPCA", "_" + obj.HRPP_METHOD];
+        for k = 1:numel(variants)
+            if isKey(obj.phase_case_map, char(variants(k)))
+                case_files = obj.phase_case_map(char(variants(k)));
+                return
+            end
         end
     end
 
