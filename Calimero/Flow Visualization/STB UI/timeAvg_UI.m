@@ -2181,6 +2181,16 @@ classdef timeAvg_UI < handle
 
         % Update plot after user changes selected variables
         function update_plot(obj, plot_panel)
+            % [timing] printouts to find slow steps (stb_timing(false) to
+            % turn them off). T accumulates seconds per step over the plot
+            timing = stb_timing();
+            t_update = tic;
+            T = struct('selection_points', 0, 'get_case', 0, 'scalars', 0, ...
+                'value', 0, 'piv_sub_msg', 0, 'error_bar', 0, 'x_axis', 0);
+            if timing
+                fprintf("\n[timing] ===== update_plot start (Live Calc %d) =====\n", obj.calc_bool);
+            end
+            t_stage = tic;
             % When saving, draw straight into a hidden figure rather than
             % copying the on-screen axes: copyobj can't copy axes that use
             % yyaxis (Separate Y-Axis). The on-screen plot is left as is.
@@ -2197,6 +2207,9 @@ classdef timeAvg_UI < handle
             set(ax, FontSize=18)
 
             selected_force_vars = obj.get_active_force_vars();
+            if timing
+                fprintf("[timing] axes setup + active vars: %.3f s\n", toc(t_stage));
+            end
 
             % shift: phase shift between the two selected variables
             if strcmp(obj.operation, "shift")
@@ -2248,6 +2261,7 @@ classdef timeAvg_UI < handle
                 lc_point_keys = strings(0); % cases already in a series
 
             for i = 1:num_sel % Loop through each selection
+                t_stage = tic;
                 info = obj.decode_selection(obj.selection(i));
                 % with downstream distance on the x-axis each point is a
                 % position, so there the series is left as is
@@ -2261,6 +2275,11 @@ classdef timeAvg_UI < handle
                     points = obj.add_load_cell_only_points(points, info);
                 end
                 num_points = length(points.freqs);
+                T.selection_points = T.selection_points + toc(t_stage);
+                if timing
+                    fprintf("[timing] %s | selection %d: decode + points %.3f s (%d points)\n", ...
+                        force_var, i, toc(t_stage), num_points);
+                end
 
                 if num_points == 0
                     continue
@@ -2309,6 +2328,8 @@ classdef timeAvg_UI < handle
                         continue
                     end
 
+                    t_case = tic;
+                    t_stage = tic;
                     name = obj.get_case_name(type, amp, freq);
                     % RPCA, HR and HRPP only apply to phase averaged cases
                     if freq ~= 0
@@ -2320,6 +2341,7 @@ classdef timeAvg_UI < handle
                         suffix = "_phase_avg";
                     end
                     case_files = obj.get_case(name, suffix);
+                    tc_get_case = toc(t_stage); t_stage = tic;
 
                     if freq == 0
                         avg_type = 0;
@@ -2335,6 +2357,7 @@ classdef timeAvg_UI < handle
                         area = d.L * d.L * 3 * 2;
                         wind_speed_acts(j) = d.U_act * d.U;
                     end
+                    tc_scalars = toc(t_stage); t_stage = tic;
                     is_live = false;
 
                     if obj.is_load_cell_var(force_var)
@@ -2401,6 +2424,7 @@ classdef timeAvg_UI < handle
                         end
                     end
 
+                    tc_value = toc(t_stage); t_stage = tic;
                     % PIV Body Sub: which files the value and the
                     % subtracted value came from
                     if obj.PIV_sub && ~obj.is_load_cell_var(force_var)
@@ -2408,6 +2432,7 @@ classdef timeAvg_UI < handle
                             stb_name(case_files), stb_name(obj.get_PIV_sub_case(type, amp)));
                     end
 
+                    tc_piv_msg = toc(t_stage); t_stage = tic;
                     % Calculate mean force and store in array for plotting
                     vals(j) = obj.reduce_signal(var);
 
@@ -2433,6 +2458,16 @@ classdef timeAvg_UI < handle
                         end
                         errs(j) = se;
                     end
+                    tc_err = toc(t_stage);
+                    T.get_case = T.get_case + tc_get_case;
+                    T.scalars = T.scalars + tc_scalars;
+                    T.value = T.value + tc_value;
+                    T.piv_sub_msg = T.piv_sub_msg + tc_piv_msg;
+                    T.error_bar = T.error_bar + tc_err;
+                    if timing
+                        fprintf("[timing]   %s: total %.3f s = get_case %.3f, U/L/freq %.3f, value %.3f, PIV-sub msg %.3f, reduce+error bar %.3f\n", ...
+                            name, toc(t_case), tc_get_case, tc_scalars, tc_value, tc_piv_msg, tc_err);
+                    end
                     if show_repeats
                         v = obj.get_load_cell_repeat_values(force_var, type, amp, freq);
                         rep_j = [rep_j, repmat(j, 1, length(v))];
@@ -2445,6 +2480,7 @@ classdef timeAvg_UI < handle
                     errs(:) = 0; % no load cell error bars yet
                 end
 
+                t_stage = tic;
                 if info.x_axis_type == "wingbeat frequency" && obj.x_norm
                     missing_wind_indices = find(~isfinite(wind_speed_acts) & points.freqs > 0 & ~points.lc_only);
                     for k = missing_wind_indices
@@ -2459,6 +2495,7 @@ classdef timeAvg_UI < handle
 
                 [x_var, x_label] = obj.get_x_axis_values(info.x_axis_type, points, measured_freqs, wind_speed_acts);
                 xlabel(ax, x_label, Interpreter="latex")
+                T.x_axis = T.x_axis + toc(t_stage);
                 x_var = x_var(keep);
                 vals = vals(keep);
                 errs = errs(keep);
@@ -2493,6 +2530,8 @@ classdef timeAvg_UI < handle
                 errors{var_idx, target} = e_all(order);
             end
             end
+            t_data = toc(t_update);
+            t_stage = tic;
 
             % Sub First: each series (variable and case) minus its first
             % point, the one at the lowest x (e.g. 0 Hz). Its error bar
@@ -2606,6 +2645,27 @@ classdef timeAvg_UI < handle
 
             if (obj.saveFig)
                 obj.save_hidden_figure(fignew);
+            end
+
+            if timing
+                t_plot = toc(t_stage);
+                t_stage = tic;
+                drawnow % (only so the rendering time is counted here)
+                t_draw = toc(t_stage);
+                fprintf("[timing] ----- update_plot summary -----\n");
+                fprintf("[timing] data gathering            %8.3f s\n", t_data);
+                fprintf("[timing]   decode + points         %8.3f s\n", T.selection_points);
+                fprintf("[timing]   get_case                %8.3f s\n", T.get_case);
+                fprintf("[timing]   U/L/U_act/freq loads    %8.3f s\n", T.scalars);
+                fprintf("[timing]   value (Q centroid etc.) %8.3f s\n", T.value);
+                fprintf("[timing]   PIV-sub message         %8.3f s\n", T.piv_sub_msg);
+                fprintf("[timing]   reduce + error bar      %8.3f s\n", T.error_bar);
+                fprintf("[timing]   x-axis values           %8.3f s\n", T.x_axis);
+                fprintf("[timing]   (unaccounted in loop)   %8.3f s\n", t_data - (T.selection_points + T.get_case + ...
+                    T.scalars + T.value + T.piv_sub_msg + T.error_bar + T.x_axis));
+                fprintf("[timing] plotting (errorbar etc.)  %8.3f s\n", t_plot);
+                fprintf("[timing] drawnow (rendering)       %8.3f s\n", t_draw);
+                fprintf("[timing] ===== update_plot total   %8.3f s =====\n", toc(t_update));
             end
         end
 

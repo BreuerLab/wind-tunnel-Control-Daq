@@ -56,7 +56,10 @@ function S = stb_load_centre(src, varargin)
     end
 
     S = struct();
+    timing = stb_timing();
+    n_hit = 0;
     for name = names
+        t_var = tic;
         file = "";
         for f = files.'
             if ismember(char(name), stb_who_cached(f))
@@ -74,10 +77,13 @@ function S = stb_load_centre(src, varargin)
         key = sprintf('%s|%s|%d|%.10f|%d', file, name, do_mean, info(1).datenum, info(1).bytes);
         if isKey(cache, key)
             S.(name) = cache(key);
+            n_hit = n_hit + 1;
             continue
         end
 
+        t_read = tic;
         val = read_centre(file, name);
+        read_s = toc(t_read);
         if do_mean && ndims(val) >= 4
             val = mean(val, 4, "omitnan");
         end
@@ -90,6 +96,14 @@ function S = stb_load_centre(src, varargin)
         cache(key) = val;
         cache_bytes = cache_bytes + w.bytes;
         S.(name) = val;
+        if timing
+            fprintf("        [timing] stb_load_centre READ %-18s %7.3f s (disk %7.3f s, %6.1f MB) %s\n", ...
+                name, toc(t_var), read_s, w.bytes / 1e6, stb_name(file));
+        end
+    end
+    if timing && n_hit > 0
+        fprintf("        [timing] stb_load_centre cache hits: %d of %d variables (%s)\n", ...
+            n_hit, numel(names), stb_name(src));
     end
 end
 

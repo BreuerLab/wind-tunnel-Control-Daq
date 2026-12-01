@@ -36,6 +36,9 @@ if comp == "u"
     masked_value = -1;
 end
 
+timing = stb_timing();
+t_all = tic;
+t_stage = tic;
 % old flapper cases use the bounds they were analysed with
 bounds = old_flapper_compat("trim_bounds_for", stb_name(file_name), bounds);
 
@@ -60,9 +63,11 @@ end
 load_vars = {'y', 'z', char(field_name)};
 if unc_name ~= "", load_vars{end+1} = char(unc_name); end
 d = stb_load_centre(file_name, load_vars{:}, "BinMean", unc_name);
+t_load = toc(t_stage); t_stage = tic;
 
 [y_tr, z_tr, field_tr] = trim_vel_field(d.y, d.z, d.(field_name), bounds);
 
+t_trim = toc(t_stage); t_stage = tic;
 thresh = [];
 mode = "threshold";
 if isfield(bounds, 'unc_mask'), thresh = bounds.unc_mask; end
@@ -85,5 +90,10 @@ if ~isempty(mask)
     field_tr(repmat(mask, 1, 1, size(field_tr, 3))) = masked_value;
 end
 
+t_mask = toc(t_stage); t_stage = tic;
 avg = squeeze(mean(field_tr, [1, 2], "omitnan"));
+if timing
+    fprintf("      [timing] get_planar_avg %s %s: total %.3f s (who/bounds+load %.3f, trim %.3f, mask %.3f, integrate %.3f)\n", ...
+        var_name, stb_name(file_name), toc(t_all), t_load, t_trim, t_mask, toc(t_stage));
+end
 end

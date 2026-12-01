@@ -29,6 +29,9 @@ switch var_name
         error("get_Q_centroid: var_name must be Qx_y, Qx_z, Qxcomp_y or Qxcomp_z")
 end
 
+timing = stb_timing();
+t_all = tic;
+t_stage = tic;
 % old flapper cases use the bounds they were analysed with
 file_stem = stb_name(file_name);
 bounds = old_flapper_compat("trim_bounds_for", file_stem, bounds);
@@ -52,10 +55,12 @@ if ~ismember(q_name, string(stb_who(secondary_file_name)))
     error("get_Q_centroid: %s not in %s, reprocess the case", q_name, stb_name(secondary_file_name))
 end
 q = stb_load_centre(secondary_file_name, char(q_name));
+t_load = toc(t_stage); t_stage = tic;
 
 [y_tr, z_tr, Q_tr] = trim_vel_field(d.y, d.z, q.(q_name), bounds);
 Q_pos = max(Q_tr, 0);
 
+t_trim = toc(t_stage); t_stage = tic;
 thresh = [];
 mode = "threshold";
 if isfield(bounds, 'unc_mask'), thresh = bounds.unc_mask; end
@@ -78,6 +83,7 @@ if ~isempty(mask)
     Q_pos(repmat(mask, 1, 1, size(Q_pos, 3))) = 0;
 end
 
+t_mask = toc(t_stage); t_stage = tic;
 y_arr = y_tr(:, 1);
 z_arr = z_tr(1, :);
 if endsWith(var_name, "_y")
@@ -88,4 +94,8 @@ end
 num = squeeze(trapz(z_arr, trapz(y_arr, coord .* Q_pos, 1), 2));
 den = squeeze(trapz(z_arr, trapz(y_arr, Q_pos, 1), 2));
 centroid = num ./ den;
+if timing
+    fprintf("      [timing] get_Q_centroid %s %s: total %.3f s (who/bounds+load %.3f, trim %.3f, mask %.3f, integrate %.3f)\n", ...
+        var_name, stb_name(file_name), toc(t_all), t_load, t_trim, t_mask, toc(t_stage));
+end
 end
