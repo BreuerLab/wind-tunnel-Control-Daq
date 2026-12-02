@@ -675,7 +675,7 @@ classdef timeAvg_UI < handle
             operation_dropdown.Layout.Row = 14;
             operation_dropdown.Layout.Column = 1;
             operation_dropdown.Items = obj.operations;
-            operation_dropdown.Tooltip = "shift: phase shift of variables 2 and 3 behind variable 1 for each case (cross-correlation of the phase-averaged signals); needs two or more variables";
+            operation_dropdown.Tooltip = "shift: phase shift of variables 2 and 3 behind variable 1 for each case (cross-correlation of the phase-averaged signals). With one variable selected: phase shift of that variable for each case in the list behind the first case, matched point by point along the x-axis";
 
             % Convection shift for the shift operation (as in phaseAvg_UI
             % and flowField_UI): STB signals are shifted by the convection
@@ -2785,9 +2785,15 @@ classdef timeAvg_UI < handle
         % phase-averaged signals. 0 Hz (gliding) cases have no wingbeat
         % and are skipped.
         function plot_variable_phase_shift(obj, ax, force_vars)
-            if length(force_vars) < 2
-                title(ax, "Select two or more variables to plot the phase shift between them", ...
+            if isempty(force_vars)
+                title(ax, "Select a variable to plot phase shifts", ...
                     FontSize=14, FontWeight="normal")
+                return
+            end
+            % one variable: shift of each case relative to the first case
+            % in the list instead (see plot_case_phase_shift)
+            if length(force_vars) == 1
+                obj.plot_case_phase_shift(ax, force_vars(1));
                 return
             end
 
@@ -2859,6 +2865,109 @@ classdef timeAvg_UI < handle
             yl.HandleVisibility = "off";
             ylabel(ax, "Phase shift (wingbeats)")
             title(ax, "Lag behind " + labels(1), FontSize=14, FontWeight="normal")
+        end
+
+        % Phase shift of one variable between cases (shift operation with a
+        % single variable selected): each case in the list (2nd onwards)
+        % relative to the first case added, point by point along the
+        % x-axis. Points are paired by their nominal x value (wingbeat
+        % frequency, amplitude or downstream distance), e.g. with
+        % frequency on the x-axis and x2_20deg, x3_20deg, x4_20deg listed:
+        % x3_20deg_2Hz vs x2_20deg_2Hz, x4_20deg_2Hz vs x2_20deg_2Hz,
+        % x3_20deg_4Hz vs x2_20deg_4Hz, ... Points with no matching point
+        % in the first case, and 0 Hz cases, are skipped. Each point is
+        % plotted at its own case's x value (measured frequency / St).
+        function plot_case_phase_shift(obj, ax, force_var)
+            var_label = obj.get_force_var_label(force_var);
+            num_sel = length(obj.selection);
+            if num_sel < 2
+                title(ax, "Add two or more cases to the list to plot the phase shift of " + ...
+                    var_label + " relative to the first", FontSize=14, FontWeight="normal")
+                return
+            end
+
+            % reference: the first case in the list, one signal per point
+            ref_info = obj.decode_selection(obj.selection(1));
+            ref_points = obj.get_selection_points(ref_info);
+            ref_label = obj.get_curve_label(ref_info);
+            num_ref = length(ref_points.freqs);
+            ref_sigs = cell(1, num_ref);
+            for r = 1:num_ref
+                if ref_points.freqs(r) == 0
+                    continue
+                end
+                [sig, f_meas] = obj.get_phase_avg_signal(force_var, ref_points.types(r), ...
+                    ref_points.amps(r), ref_points.freqs(r), ref_info);
+                if obj.conv_shift
+                    sig = obj.apply_convection_shift(sig, force_var, ref_points.types(r), f_meas);
+                end
+                ref_sigs{r} = sig;
+            end
+
+            colors = lines(max(1, num_sel - 1));
+            any_plotted = false;
+            for i = 2:num_sel
+                info = obj.decode_selection(obj.selection(i));
+                points = obj.get_selection_points(info);
+                num_points = length(points.freqs);
+                if num_points == 0
+                    continue
+                end
+                curve_label = obj.get_curve_label(info);
+
+                shifts = NaN(1, num_points);
+                measured_freqs = points.freqs;
+                wind_speed_acts = NaN(1, num_points);
+                for j = 1:num_points
+                    type = points.types(j);
+                    amp = points.amps(j);
+                    freq = points.freqs(j);
+                    if freq == 0
+                        disp("Skipping 0 Hz case " + type + " for phase shift")
+                        continue
+                    end
+                    % matching point of the first case (same nominal x)
+                    r = find(abs(ref_points.x_values - points.x_values(j)) < 1e-6, 1);
+                    if isempty(r) || isempty(ref_sigs{r})
+                        fprintf('%s %g deg %g Hz: no matching point in %s, skipped\n', ...
+                            type, amp, freq, ref_label);
+                        continue
+                    end
+
+                    [sig, measured_freqs(j), wind_speed_acts(j)] = ...
+                        obj.get_phase_avg_signal(force_var, type, amp, freq, info);
+                    if obj.conv_shift
+                        sig = obj.apply_convection_shift(sig, force_var, type, measured_freqs(j));
+                    end
+                    shifts(j) = obj.circular_phase_shift(ref_sigs{r}, sig);
+                    fprintf('%s: %s %g deg %g Hz lags %s %g deg %g Hz by %.3f wingbeats\n', ...
+                        var_label, type, amp, freq, ref_points.types(r), ref_points.amps(r), ...
+                        ref_points.freqs(r), shifts(j));
+                end
+
+                [x_var, x_label] = obj.get_x_axis_values(info.x_axis_type, points, measured_freqs, wind_speed_acts);
+                xlabel(ax, x_label, Interpreter="latex")
+
+                if obj.unwrap_shift
+                    shifts = obj.unwrap_phase_shifts(x_var, shifts);
+                end
+
+                color = colors(i - 1, :);
+                s1 = scatter(ax, x_var, shifts, 125, "filled");
+                s1.Marker = char(obj.get_variable_marker(i - 1));
+                s1.MarkerFaceColor = color;
+                s1.MarkerEdgeColor = color;
+                s1.DisplayName = curve_label;
+                any_plotted = any_plotted || any(isfinite(shifts));
+            end
+
+            yl = yline(ax, 0, "k");
+            yl.HandleVisibility = "off";
+            ylabel(ax, "Phase shift of " + var_label + " (wingbeats)")
+            title(ax, "Lag behind " + ref_label, FontSize=14, FontWeight="normal")
+            if ~any_plotted
+                subtitle(ax, "No points matching the first case", FontSize=12)
+            end
         end
 
         % Unwrap phase shifts (in wingbeats) along x: going through the
