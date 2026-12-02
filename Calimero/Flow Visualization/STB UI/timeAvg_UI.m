@@ -16,7 +16,7 @@ classdef timeAvg_UI < handle
         COLOR_INACTIVE = [1 1 1];
         % rmse: rms of the signal minus its mean, i.e. the size of the
         % fluctuation about the mean
-        operations = ["mean", "range", "rmse", "shift"];
+        operations = ["mean", "range", "rmse", "shift", "shift fundamental"];
         cur_types = ["flexible";"UP_one_flexible";"UP_two_flexible"];
         % old flapper (Feb 2026) / new flapper (Aug-Sep 2026) data sets, as
         % in phaseAvg_UI: new flapper case types start with these prefixes
@@ -679,7 +679,7 @@ classdef timeAvg_UI < handle
             operation_dropdown.Layout.Row = 14;
             operation_dropdown.Layout.Column = 1;
             operation_dropdown.Items = obj.operations;
-            operation_dropdown.Tooltip = "shift: phase shift of variables 2 and 3 behind variable 1 for each case (cross-correlation of the phase-averaged signals). With one variable selected: phase shift of that variable for each case behind the matching case (same amplitude etc.) at the position of the first case in the list, point by point along the x-axis";
+            operation_dropdown.Tooltip = "shift fundamental: as shift, but from the phase of the 1st harmonic (wingbeat frequency) of each signal only, ignoring higher harmonics. shift: phase shift of variables 2 and 3 behind variable 1 for each case (cross-correlation of the phase-averaged signals). With one variable selected: phase shift of that variable for each case behind the matching case (same amplitude etc.) at the position of the first case in the list, point by point along the x-axis";
 
             % Convection shift for the shift operation (as in phaseAvg_UI
             % and flowField_UI): STB signals are shifted by the convection
@@ -698,7 +698,7 @@ classdef timeAvg_UI < handle
             conv_shift_button.FontSize = 14;
             conv_shift_button.Value = obj.conv_shift;
             conv_shift_button.BackgroundColor = obj.get_button_color(obj.conv_shift);
-            conv_shift_button.Enable = strcmp(obj.operation, "shift");
+            conv_shift_button.Enable = obj.is_shift_operation();
             conv_shift_button.Tooltip = "Shift operation only: shift STB (force / flow) signals by the convection time from the robot to the imaging plane before finding the phase shift. Kinematics and load cell signals are measured at the robot and aren't shifted";
             conv_shift_button.ValueChangedFcn = @(src, event) conv_shift_change(src, event, plot_panel);
 
@@ -711,7 +711,7 @@ classdef timeAvg_UI < handle
             unwrap_button.FontSize = 14;
             unwrap_button.Value = obj.unwrap_shift;
             unwrap_button.BackgroundColor = obj.get_button_color(obj.unwrap_shift);
-            unwrap_button.Enable = strcmp(obj.operation, "shift");
+            unwrap_button.Enable = obj.is_shift_operation();
             unwrap_button.Tooltip = "Shift operation only: add or subtract whole wingbeats so neighbouring points along the x-axis differ by less than half a wingbeat. Assumes the true shift changes by less than half a wingbeat between neighbouring points";
             unwrap_button.ValueChangedFcn = @(src, event) unwrap_shift_change(src, event, plot_panel);
 
@@ -724,7 +724,7 @@ classdef timeAvg_UI < handle
             bin_phase_button.FontSize = 14;
             bin_phase_button.Value = obj.bin_phase_shift;
             bin_phase_button.BackgroundColor = obj.get_button_color(obj.bin_phase_shift);
-            bin_phase_button.Enable = strcmp(obj.operation, "shift");
+            bin_phase_button.Enable = obj.is_shift_operation();
             bin_phase_button.Tooltip = "Shift operation only: account for each case's phase-bin placement. Bin k of an STB curve is centred at bin_offset + (k - 0.5)/num_bins wingbeats (bin_offset chosen per case to minimise the phase spread in the bins), not at (k - 1)/num_bins. Off: curves taken as starting at phase 0. Kinematics (DAQ bins) and load cell signals are not corrected";
             bin_phase_button.ValueChangedFcn = @(src, event) bin_phase_change(src, event, plot_panel);
 
@@ -1096,7 +1096,7 @@ classdef timeAvg_UI < handle
                 obj.operation = src.Value;
                 % convection shift and unwrap only apply to the shift operation
                 for b = shift_buttons
-                    b.Enable = strcmp(obj.operation, "shift");
+                    b.Enable = obj.is_shift_operation();
                 end
                 obj.update_plot(plot_panel);
             end
@@ -1104,7 +1104,7 @@ classdef timeAvg_UI < handle
             function unwrap_shift_change(src, ~, plot_panel)
                 obj.unwrap_shift = src.Value;
                 src.BackgroundColor = obj.get_button_color(obj.unwrap_shift);
-                if strcmp(obj.operation, "shift")
+                if obj.is_shift_operation()
                     obj.update_plot(plot_panel);
                 end
             end
@@ -1112,7 +1112,7 @@ classdef timeAvg_UI < handle
             function bin_phase_change(src, ~, plot_panel)
                 obj.bin_phase_shift = src.Value;
                 src.BackgroundColor = obj.get_button_color(obj.bin_phase_shift);
-                if strcmp(obj.operation, "shift")
+                if obj.is_shift_operation()
                     obj.update_plot(plot_panel);
                 end
             end
@@ -1120,7 +1120,7 @@ classdef timeAvg_UI < handle
             function conv_shift_change(src, ~, plot_panel)
                 obj.conv_shift = src.Value;
                 src.BackgroundColor = obj.get_button_color(obj.conv_shift);
-                if strcmp(obj.operation, "shift")
+                if obj.is_shift_operation()
                     obj.update_plot(plot_panel);
                 end
             end
@@ -2289,7 +2289,7 @@ classdef timeAvg_UI < handle
             end
 
             % shift: phase shift between the two selected variables
-            if strcmp(obj.operation, "shift")
+            if obj.is_shift_operation()
                 obj.plot_variable_phase_shift(ax, selected_force_vars);
                 if obj.saveFig
                     obj.save_hidden_figure(fignew);
@@ -2861,7 +2861,7 @@ classdef timeAvg_UI < handle
                     for k = 2:num_vars
                         % the correlation takes sample 1 as phase 0: a
                         % later start (Bin Phase) means a larger true lag
-                        shifts(k, j) = obj.wrap_phase_shift(obj.circular_phase_shift(sigs{1}, sigs{k}) + ...
+                        shifts(k, j) = obj.wrap_phase_shift(obj.measure_phase_shift(sigs{1}, sigs{k}) + ...
                             (starts(k) - starts(1)) - (conv_lags(k) - conv_lags(1)));
                         fprintf('%s %g deg %g Hz: %s lags %s by %.3f wingbeats\n', ...
                             type, amp, freq, labels(k), labels(1), shifts(k, j));
@@ -2896,7 +2896,7 @@ classdef timeAvg_UI < handle
             yl = yline(ax, 0, "k");
             yl.HandleVisibility = "off";
             ylabel(ax, "Phase shift " + obj.get_phase_shift_unit())
-            title(ax, "Lag behind " + labels(1), FontSize=14, FontWeight="normal")
+            title(ax, "Lag behind " + labels(1) + obj.get_shift_method_note(), FontSize=14, FontWeight="normal")
         end
 
         % Phase shift of one variable between cases (shift operation with a
@@ -3027,7 +3027,7 @@ classdef timeAvg_UI < handle
                     % the correlation takes sample 1 as phase 0: a later
                     % start (Bin Phase) means a larger true lag
                     bin_corr = start - ref.starts(r);
-                    shifts(j) = obj.wrap_phase_shift(obj.circular_phase_shift(ref.sigs{r}, sig) + ...
+                    shifts(j) = obj.wrap_phase_shift(obj.measure_phase_shift(ref.sigs{r}, sig) + ...
                         bin_corr - (lag - ref.lags(r)));
                     fprintf('%s: %s %g deg %g Hz lags %s %g deg %g Hz by %.4f wingbeats (%.2f ms; bin phase correction %+.4f wingbeats)\n', ...
                         var_label, type, amp, freq, ref.points.types(r), ref.points.amps(r), ...
@@ -3075,10 +3075,10 @@ classdef timeAvg_UI < handle
             yl.HandleVisibility = "off";
             ylabel(ax, "Phase shift of " + var_label + " " + obj.get_phase_shift_unit())
             if by_position
-                title(ax, "Lag behind the matching " + obj.position_label(ref_pos) + " case", ...
+                title(ax, "Lag behind the matching " + obj.position_label(ref_pos) + " case" + obj.get_shift_method_note(), ...
                     FontSize=14, FontWeight="normal")
             else
-                title(ax, "Lag behind " + obj.get_curve_label(infos(1)), FontSize=14, FontWeight="normal")
+                title(ax, "Lag behind " + obj.get_curve_label(infos(1)) + obj.get_shift_method_note(), FontSize=14, FontWeight="normal")
             end
             if ~any_plotted
                 subtitle(ax, "No points matching a reference case", FontSize=12)
@@ -3441,6 +3441,62 @@ classdef timeAvg_UI < handle
                 otherwise
                     var_name = "wingbeat_avg_forces_smoothest";
             end
+        end
+
+        % "shift" or "shift fundamental" (both draw the phase shift plots)
+        function tf = is_shift_operation(obj)
+            tf = ismember(string(obj.operation), ["shift", "shift fundamental"]);
+        end
+
+        function note = get_shift_method_note(obj)
+            note = "";
+            if string(obj.operation) == "shift fundamental"
+                note = " (1st harmonic)";
+            end
+        end
+
+        % How far sig_2 lags sig_1 (wingbeats, in [-0.5, 0.5)): the whole
+        % waveform's circular cross-correlation ("shift") or the phase of
+        % the 1st harmonic only ("shift fundamental")
+        function shift = measure_phase_shift(obj, sig_1, sig_2)
+            if string(obj.operation) == "shift fundamental"
+                shift = obj.fundamental_phase_shift(sig_1, sig_2);
+            else
+                shift = obj.circular_phase_shift(sig_1, sig_2);
+            end
+        end
+
+        % Lag of sig_2 behind sig_1 from the phase of their 1st harmonics
+        % (wingbeats, in [-0.5, 0.5)). Each signal is one periodic wingbeat
+        % with sample k at phase (k-1)/n; its 1st Fourier coefficient
+        % c = sum x_k exp(-2*pi*i*(k-1)/n), and delaying a signal by d
+        % wingbeats multiplies c by exp(-2*pi*i*d), so
+        % d = -(angle(c_2) - angle(c_1)) / (2*pi). Higher harmonics (e.g.
+        % the 2f of lift) don't enter. NaN if either signal is missing or
+        % its 1st harmonic is negligible (< 1e-3 of the signal's SD).
+        function shift = fundamental_phase_shift(obj, sig_1, sig_2)
+            shift = NaN;
+            sig_1 = obj.fill_periodic_gaps(sig_1);
+            sig_2 = obj.fill_periodic_gaps(sig_2);
+            if ~obj.is_valid_alignment_signal(sig_1) || ~obj.is_valid_alignment_signal(sig_2)
+                disp("Phase shift: a signal is constant or missing, skipped")
+                return
+            end
+            c_1 = obj.first_harmonic(sig_1);
+            c_2 = obj.first_harmonic(sig_2);
+            if abs(c_1) < 1e-3 * std(sig_1) || abs(c_2) < 1e-3 * std(sig_2)
+                disp("Phase shift: 1st harmonic negligible, skipped")
+                return
+            end
+            shift = obj.wrap_phase_shift(-(angle(c_2) - angle(c_1)) / (2*pi));
+        end
+
+        % 1st Fourier coefficient (normalised by n) of one periodic wingbeat
+        function c = first_harmonic(~, signal)
+            signal = signal(:)';
+            n = numel(signal);
+            signal = signal - mean(signal);
+            c = sum(signal .* exp(-2i*pi*(0:n-1)/n)) / n;
         end
 
         % How far sig_2 lags sig_1, in wingbeats, in [-0.5, 0.5): the
