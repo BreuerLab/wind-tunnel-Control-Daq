@@ -675,7 +675,7 @@ classdef timeAvg_UI < handle
             operation_dropdown.Layout.Row = 14;
             operation_dropdown.Layout.Column = 1;
             operation_dropdown.Items = obj.operations;
-            operation_dropdown.Tooltip = "shift: phase shift of variables 2 and 3 behind variable 1 for each case (cross-correlation of the phase-averaged signals). With one variable selected: phase shift of that variable for each case in the list behind the first case, matched point by point along the x-axis";
+            operation_dropdown.Tooltip = "shift: phase shift of variables 2 and 3 behind variable 1 for each case (cross-correlation of the phase-averaged signals). With one variable selected: phase shift of that variable for each case behind the matching case (same amplitude etc.) at the position of the first case in the list, point by point along the x-axis";
 
             % Convection shift for the shift operation (as in phaseAvg_UI
             % and flowField_UI): STB signals are shifted by the convection
@@ -2872,15 +2872,19 @@ classdef timeAvg_UI < handle
         end
 
         % Phase shift of one variable between cases (shift operation with a
-        % single variable selected): each case in the list (2nd onwards)
-        % relative to the first case added, point by point along the
-        % x-axis. Points are paired by their nominal x value (wingbeat
-        % frequency, amplitude or downstream distance), e.g. with
-        % frequency on the x-axis and x2_20deg, x3_20deg, x4_20deg listed:
-        % x3_20deg_2Hz vs x2_20deg_2Hz, x4_20deg_2Hz vs x2_20deg_2Hz,
-        % x3_20deg_4Hz vs x2_20deg_4Hz, ... Points with no matching point
-        % in the first case, and 0 Hz cases, are skipped. Each point is
-        % plotted at its own case's x value (measured frequency / St).
+        % single variable selected). Each case in the list is compared with
+        % its reference: the case at the same position as the FIRST case in
+        % the list (e.g. x2) that matches it in everything else (model,
+        % amplitude / frequency, HR / RPCA / HRPP, data set). So with
+        % x2_20deg, x3_20deg, x4_20deg, x2_30deg, x3_30deg, x4_30deg listed,
+        % x3/x4 20 deg are compared with x2 20 deg and x3/x4 30 deg with x2
+        % 30 deg. If the listed cases don't differ in position (or the
+        % x-axis is downstream distance), every case is compared with the
+        % first case instead. Points are paired by their nominal x value
+        % (wingbeat frequency, amplitude or distance), e.g. x3_20deg_4Hz vs
+        % x2_20deg_4Hz; unmatched points and 0 Hz cases are skipped. Each
+        % point is plotted at its own case's x value (measured frequency,
+        % or Strouhal number with Normalize X-axis).
         function plot_case_phase_shift(obj, ax, force_var)
             var_label = obj.get_force_var_label(force_var);
             num_sel = length(obj.selection);
@@ -2890,31 +2894,65 @@ classdef timeAvg_UI < handle
                 return
             end
 
-            % reference: the first case in the list, one signal per point
-            ref_info = obj.decode_selection(obj.selection(1));
-            ref_points = obj.get_selection_points(ref_info);
-            ref_label = obj.get_curve_label(ref_info);
-            num_ref = length(ref_points.freqs);
-            ref_sigs = cell(1, num_ref);
-            ref_lags = zeros(1, num_ref); % convection lag (wingbeats)
-            for r = 1:num_ref
-                if ref_points.freqs(r) == 0
-                    continue
-                end
-                [sig, f_meas] = obj.get_phase_avg_signal(force_var, ref_points.types(r), ...
-                    ref_points.amps(r), ref_points.freqs(r), ref_info);
-                ref_lags(r) = obj.get_convection_lag(force_var, ref_points.types(r), f_meas);
-                ref_sigs{r} = sig;
+            % reference of each listed case
+            infos = obj.decode_selection(obj.selection(1));
+            for i = 2:num_sel
+                infos(i) = obj.decode_selection(obj.selection(i));
             end
+            positions = obj.get_position([infos.type]);
+            ref_pos = positions(1);
+            by_position = numel(unique(positions)) > 1 && ...
+                infos(1).x_axis_type ~= "downstream distance";
+            group_keys = strings(1, num_sel);
+            for i = 1:num_sel
+                group_keys(i) = obj.get_shift_group_key(infos(i));
+            end
+            ref_idx = NaN(1, num_sel);
+            for i = 1:num_sel
+                if by_position
+                    if positions(i) == ref_pos
+                        continue % a reference itself
+                    end
+                    r = find(group_keys == group_keys(i) & positions == ref_pos, 1);
+                    if isempty(r)
+                        fprintf('%s: no %s case with the same settings in the list, skipped\n', ...
+                            obj.get_curve_label(infos(i)), obj.position_label(ref_pos));
+                        continue
+                    end
+                    ref_idx(i) = r;
+                elseif i > 1
+                    ref_idx(i) = 1;
+                end
+            end
+            plotted_sel = find(isfinite(ref_idx));
+
             % lag expected from pure convection at conv_speed (dashed
             % lines): only for STB variables, and 0 with Conv. Shift on
             conv_speed = plane_downstream_dists("conv_speed");
             is_stb_var = ~ismember(obj.get_var_category(force_var), ["kinematics", "load cell"]);
 
-            colors = lines(max(1, num_sel - 1));
+            % colour per position (or per case without position pairing),
+            % marker per set (group of cases sharing a reference)
+            if by_position
+                color_keys = positions(plotted_sel);
+            else
+                color_keys = string(plotted_sel);
+            end
+            color_list = unique(color_keys, "stable");
+            colors = lines(max(1, numel(color_list)));
+            marker_list = unique(ref_idx(plotted_sel), "stable");
+
+            ref_cache = cell(1, num_sel); % reference signals, filled when needed
             any_plotted = false;
-            for i = 2:num_sel
-                info = obj.decode_selection(obj.selection(i));
+            for i = plotted_sel
+                info = infos(i);
+                r_sel = ref_idx(i);
+                if isempty(ref_cache{r_sel})
+                    ref_cache{r_sel} = obj.get_shift_reference(force_var, infos(r_sel));
+                end
+                ref = ref_cache{r_sel};
+                ref_label = obj.get_curve_label(infos(r_sel));
+
                 points = obj.get_selection_points(info);
                 num_points = length(points.freqs);
                 if num_points == 0
@@ -2934,9 +2972,9 @@ classdef timeAvg_UI < handle
                         disp("Skipping 0 Hz case " + type + " for phase shift")
                         continue
                     end
-                    % matching point of the first case (same nominal x)
-                    r = find(abs(ref_points.x_values - points.x_values(j)) < 1e-6, 1);
-                    if isempty(r) || isempty(ref_sigs{r})
+                    % matching point of the reference (same nominal x)
+                    r = find(abs(ref.points.x_values - points.x_values(j)) < 1e-6, 1);
+                    if isempty(r) || isempty(ref.sigs{r})
                         fprintf('%s %g deg %g Hz: no matching point in %s, skipped\n', ...
                             type, amp, freq, ref_label);
                         continue
@@ -2945,17 +2983,17 @@ classdef timeAvg_UI < handle
                     [sig, measured_freqs(j), wind_speed_acts(j)] = ...
                         obj.get_phase_avg_signal(force_var, type, amp, freq, info);
                     lag = obj.get_convection_lag(force_var, type, measured_freqs(j));
-                    shifts(j) = obj.wrap_phase_shift(obj.circular_phase_shift(ref_sigs{r}, sig) - ...
-                        (lag - ref_lags(r)));
+                    shifts(j) = obj.wrap_phase_shift(obj.circular_phase_shift(ref.sigs{r}, sig) - ...
+                        (lag - ref.lags(r)));
                     fprintf('%s: %s %g deg %g Hz lags %s %g deg %g Hz by %.4f wingbeats (%.2f ms)\n', ...
-                        var_label, type, amp, freq, ref_points.types(r), ref_points.amps(r), ...
-                        ref_points.freqs(r), shifts(j), 1000 * shifts(j) / measured_freqs(j));
+                        var_label, type, amp, freq, ref.points.types(r), ref.points.amps(r), ...
+                        ref.points.freqs(r), shifts(j), 1000 * shifts(j) / measured_freqs(j));
                     if is_stb_var
                         if obj.conv_shift
                             expected(j) = 0;
                         else
                             d_diff = obj.get_robot_to_plane_dist(type) - ...
-                                obj.get_robot_to_plane_dist(ref_points.types(r));
+                                obj.get_robot_to_plane_dist(ref.points.types(r));
                             expected(j) = d_diff / conv_speed * measured_freqs(j);
                         end
                     end
@@ -2971,7 +3009,8 @@ classdef timeAvg_UI < handle
                 shifts = obj.scale_phase_shift(shifts, measured_freqs);
                 expected = obj.scale_phase_shift(expected, measured_freqs);
 
-                color = colors(i - 1, :);
+                color = colors(find(color_list == color_keys(plotted_sel == i), 1), :);
+                marker = obj.get_variable_marker(find(marker_list == r_sel, 1));
                 % pure convection prediction (skip when it's just 0)
                 if any(isfinite(expected) & expected ~= 0)
                     ok = isfinite(expected) & isfinite(x_var);
@@ -2981,7 +3020,7 @@ classdef timeAvg_UI < handle
                     pl.DisplayName = curve_label + " (convection at " + conv_speed + " m/s)";
                 end
                 s1 = scatter(ax, x_var, shifts, 125, "filled");
-                s1.Marker = char(obj.get_variable_marker(i - 1));
+                s1.Marker = char(marker);
                 s1.MarkerFaceColor = color;
                 s1.MarkerEdgeColor = color;
                 s1.DisplayName = curve_label;
@@ -2991,10 +3030,42 @@ classdef timeAvg_UI < handle
             yl = yline(ax, 0, "k");
             yl.HandleVisibility = "off";
             ylabel(ax, "Phase shift of " + var_label + " " + obj.get_phase_shift_unit())
-            title(ax, "Lag behind " + ref_label, FontSize=14, FontWeight="normal")
-            if ~any_plotted
-                subtitle(ax, "No points matching the first case", FontSize=12)
+            if by_position
+                title(ax, "Lag behind the matching " + obj.position_label(ref_pos) + " case", ...
+                    FontSize=14, FontWeight="normal")
+            else
+                title(ax, "Lag behind " + obj.get_curve_label(infos(1)), FontSize=14, FontWeight="normal")
             end
+            if ~any_plotted
+                subtitle(ax, "No points matching a reference case", FontSize=12)
+            end
+        end
+
+        % Shift plot reference: phase-averaged signal and convection lag
+        % (wingbeats) of each point of a listed case
+        function ref = get_shift_reference(obj, force_var, info)
+            ref.points = obj.get_selection_points(info);
+            n = length(ref.points.freqs);
+            ref.sigs = cell(1, n);
+            ref.lags = zeros(1, n);
+            for r = 1:n
+                if ref.points.freqs(r) == 0
+                    continue
+                end
+                [sig, f_meas] = obj.get_phase_avg_signal(force_var, ref.points.types(r), ...
+                    ref.points.amps(r), ref.points.freqs(r), info);
+                ref.lags(r) = obj.get_convection_lag(force_var, ref.points.types(r), f_meas);
+                ref.sigs{r} = sig;
+            end
+        end
+
+        % Everything about a listed case except its position: cases with
+        % the same key share a reference in the case-vs-case shift plot
+        function key = get_shift_group_key(obj, info)
+            key = info.x_axis_type + "|model=" + obj.get_model(info.type) + ...
+                "|amp=" + string(info.amp) + "|freq=" + string(info.freq) + ...
+                "|HR=" + info.HR + "|RPCA=" + info.RPCA + "|HRPP=" + info.HRPP + ...
+                "|source=" + info.source;
         end
 
         % Convection lag (wingbeats) of a variable's signal at an imaging
