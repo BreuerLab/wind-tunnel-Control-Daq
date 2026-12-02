@@ -200,6 +200,8 @@ properties
     lift_fit_H;
     % variable type currently selected in the Variables panel
     var_type;
+    % cases whose "force: inst" diagnostics were printed this plot
+    inst_diag_printed = strings(0);
 
     % "fc = 10*fw + notch": the fc = 10*fw data with the wing resonance
     % band(s) removed (filtered_data_notch in process_trial; only in files
@@ -2902,6 +2904,10 @@ methods (Access = private)
         % new update for stb_load_centre: when the cache is full it may
         % remove data from earlier updates, not this one's
         stb_load_centre("new_pass");
+        obj.inst_diag_printed = strings(0);
+        % phase-averaged reference curves already drawn under "force: inst"
+        % curves (one per case; x*w_y's has its mean removed)
+        plotted_inst_refs = strings(0);
         fignew = figure('Visible', 'off');
         ax_target = axes('Parent', fignew);
         delete(plot_panel.Children)
@@ -3111,6 +3117,12 @@ methods (Access = private)
                 if ~isempty(ref), ref = circshift(ref(:), shift_pts); end
                 V = obj.subtract_signal_mean(V);
                 ref = obj.subtract_signal_mean(ref);
+                ref_key = string(cur_sel) + "|" + string(inst_name == "inst_lift.vortY");
+                if ismember(ref_key, plotted_inst_refs)
+                    ref = [];
+                elseif ~isempty(ref)
+                    plotted_inst_refs(end+1) = ref_key;
+                end
                 if align_plot_bool
                     disp("Align: " + inst_name + " curves are not aligned (one curve per wingbeat)")
                 end
@@ -3902,7 +3914,7 @@ methods (Access = private)
 
         % weights: per-frame SDs / sqrt(frames per bin)
         sig = struct();
-        [sx, sy, sig_src] = obj.get_frame_lift_sig(case_files, freq);
+        [sx, sy, sig_src] = obj.get_frame_lift_sig(case_files, cur_sel);
         if ~isempty(sx)
             n = ones(nb, 1);
             if obj.file_has_var(case_files, "bin_count")
@@ -3921,31 +3933,26 @@ methods (Access = private)
             cur_sel, H, sig_src, info.rms_val, info.rms_rate);
     end
 
-    % Per-frame scatter of the two lift estimates: RMS residual of the
-    % per-frame lift (lift_frames) about value-only / rate-only fits over
-    % the phase, else the median frame-to-frame SD within the bins
-    % (lift_before_std); [] if neither is saved
-    function [sx, sy, src] = get_frame_lift_sig(obj, case_files, freq)
+    % Measurement noise of the two lift estimates per frame: from the
+    % per-frame lift (lift_frames), the residuals of each wingbeat's frames
+    % about its own fit (inst_lift_wingbeats, W.noise), so real
+    % wingbeat-to-wingbeat variation is not counted. Without lift_frames,
+    % the median frame-to-frame SD within the bins (lift_before_std), which
+    % does include that variation. [] if neither is saved.
+    function [sx, sy, src] = get_frame_lift_sig(obj, case_files, cur_sel)
         sx = [];  sy = [];  src = "";
-        if obj.file_has_var(case_files, "lift_frames") && obj.file_has_var(case_files, "norm_frame_pos")
-            d = stb_load(case_files, "lift_frames", "norm_frame_pos");
-            lf = d.lift_frames;
-            phi = double(d.norm_frame_pos(:));
-            if numel(phi) == numel(lf.vortX)
-                ok = isfinite(lf.vortX(:)) & isfinite(lf.vortY_rate(:));
-                [~, ~, ix] = lift_vort_fit(phi(ok), lf.vortX(ok), [], freq, obj.lift_fit_H, "value");
-                [~, ~, ir] = lift_vort_fit(phi(ok), [], lf.vortY_rate(ok), freq, obj.lift_fit_H, "rate");
-                sx = ix.rms_val;  sy = ir.rms_rate;
-                src = sprintf("per-frame scatter (%.3g N, %.3g N/s)", sx, sy);
-                return
-            end
+        W = obj.get_inst_wingbeats(case_files, cur_sel);
+        if ~isempty(W) && isfinite(W.noise.x) && isfinite(W.noise.y) && W.noise.x > 0 && W.noise.y > 0
+            sx = W.noise.x;  sy = W.noise.y;
+            src = sprintf("per-frame noise (%.3g N, %.3g N/s)", sx, sy);
+            return
         end
         if obj.file_has_var(case_files, "lift_before_std")
             d = stb_load(case_files, "lift_before_std");
             if isfield(d.lift_before_std, 'vortX') && isfield(d.lift_before_std, 'vortY_rate')
                 sx = median(d.lift_before_std.vortX, "omitnan");
                 sy = median(d.lift_before_std.vortY_rate, "omitnan");
-                src = sprintf("frame SD within bins (%.3g N, %.3g N/s)", sx, sy);
+                src = sprintf("frame SD within bins, incl. real wingbeat variation (%.3g N, %.3g N/s; run main_inst_lift for the noise)", sx, sy);
             end
         end
     end
@@ -3968,17 +3975,14 @@ methods (Access = private)
         end
     end
 
-    % Time-resolved lift of every fully resolved wingbeat
-    % (inst_lift_wingbeats) at the plotted phases time = (1:n)/n, one
-    % column per wingbeat, and the phase-averaged w_x & w_y curve at the
-    % same phases (ref, [] if unavailable). The frame phases are put in the
+    % Fits of every fully resolved wingbeat (inst_lift_wingbeats) at the
+    % plotted phases time = (1:n)/n. The frame phases are put in the
     % plotted phase of the phase-averaged curves: a bin with mean frame
-    % phase phi is plotted at phi - bin_offset + 0.5/num_bins.
-    function [V, time, ref] = get_inst_lift(obj, case_files, cur_sel, var_name)
-        V = [];  time = [];  ref = [];
+    % phase phi is plotted at phi - bin_offset + 0.5/num_bins. W = [] if
+    % the case has no per-frame lift (lift_frames, main_inst_lift).
+    function [W, time, nb] = get_inst_wingbeats(obj, case_files, cur_sel)
+        W = [];  time = [];  nb = [];
         if ~obj.file_has_var(case_files, "lift_frames")
-            disp("No per-frame lift (lift_frames) for " + cur_sel + ...
-                " - run main_inst_lift (STB Processing) for this case")
             return
         end
         d = stb_load(case_files, "lift_frames", "norm_frame_pos", "num_bins");
@@ -4002,35 +4006,64 @@ methods (Access = private)
             end
         end
         freq = obj.get_case_wingbeat_freq(case_files, cur_sel);
-
         n = obj.INST_EVAL_POINTS;
         time = (1:n) / n;
         tau = mod(double(d.norm_frame_pos(:)') - off + 0.5 / nb, 1);
         W = inst_lift_wingbeats(lf.vortX, lf.vortY_rate, tau, freq, obj.lift_fit_H, time, image);
+        W.freq = freq;
+    end
+
+    % Time-resolved lift of every fully resolved wingbeat, one column per
+    % wingbeat, and the phase-averaged w_x & w_y curve at the same phases
+    % (ref, [] if unavailable). Prints, once per case and plot, the noise
+    % of the two estimates and how much of the spread across wingbeats is
+    % noise (see inst_lift_wingbeats).
+    function [V, time, ref] = get_inst_lift(obj, case_files, cur_sel, var_name)
+        V = [];  ref = [];
+        [W, time, nb] = obj.get_inst_wingbeats(case_files, cur_sel);
+        if isempty(W)
+            disp("No per-frame lift (lift_frames) for " + cur_sel + ...
+                " - run main_inst_lift (STB Processing) for this case")
+            return
+        end
         switch var_name
-            case "inst_lift.vortX",  V = W.vortX;  hrow = 1;
-            case "inst_lift.vortY",  V = W.vortY;  hrow = 2;
-            otherwise,               V = W.vortXY; hrow = 3;
+            case "inst_lift.vortX",  V = W.vortX;
+            case "inst_lift.vortY",  V = W.vortY;
+            otherwise,               V = W.vortXY;
         end
         if isempty(V)
             disp("No fully resolved wingbeats in " + cur_sel + " (" + W.num_skipped + " incomplete)")
             return
         end
-        fprintf("%s, %s: %d wingbeats (%d skipped: at the ends, gaps or NaN lift), %.1f frames each, H = %d; weights %.3g N, %.3g N/s\n", ...
-            cur_sel, var_name, size(V, 2), W.num_skipped, mean(W.num_frames), ...
-            round(median(W.H(hrow, :))), W.sig.x, W.sig.y);
 
         [~, c, H] = obj.get_vortXY_lift(case_files, cur_sel);
         if ~isempty(c) && all(isfinite(c))
             ref = harmonic_basis(time - 1 / nb, H) * c;
-            % how far each wingbeat is from the phase-averaged curve
-            dV = V - ref;
-            if var_name == "inst_lift.vortY"
-                dV = (V - mean(V, 1)) - (ref - mean(ref));   % no mean in x*w_y
+        end
+
+        if ismember(string(cur_sel), obj.inst_diag_printed)
+            return
+        end
+        obj.inst_diag_printed(end+1) = string(cur_sel);
+        fprintf("\n%s: %d wingbeats (%d skipped: at the ends, gaps or NaN lift), %.1f frames each, H = %d / %d / %d (y*w_x / x*w_y / both, median)\n", ...
+            cur_sel, size(V, 2), W.num_skipped, mean(W.num_frames), round(median(W.H, 2)));
+        fprintf("  measurement noise per frame (residuals about each wingbeat's own fit):\n");
+        fprintf("    y*w_x %.4f N;  w_y rate %.4g N/s = %.4f N per radian of phase (%.2f x the y*w_x noise)\n", ...
+            W.noise.x, W.noise.y, W.noise.y / (2*pi*W.freq), W.noise.y / (2*pi*W.freq) / W.noise.x);
+        fprintf("  RMS over the wingbeat, N:        y*w_x    x*w_y    w_x & w_y\n");
+        fprintf("    noise error of one curve       %.4f   %.4f   %.4f   (from the fit, noise only)\n", W.pred_err);
+        fprintf("    spread across wingbeats        %.4f   %.4f   %.4f   (real variation + noise)\n", W.spread);
+        fprintf("    -> real wingbeat variation     %.4f   %.4f   %.4f\n", W.real_var);
+        if ~isempty(ref)
+            est = ["vortX", "vortY", "vortXY"];
+            rms_k = zeros(1, 3);
+            for q = 1:3
+                dV = W.(est(q)) - ref;
+                if est(q) == "vortY", dV = (W.vortY - mean(W.vortY, 1)) - (ref - mean(ref)); end
+                rms_k(q) = median(sqrt(mean(dV.^2, 1)));
             end
-            rms_k = sqrt(mean(dV.^2, 1));
-            fprintf("  vs phase avg w_x & w_y: RMS difference median %.3g N, mean %.3g N, max %.3g N (median %.0f%% of its peak-to-peak)\n", ...
-                median(rms_k), mean(rms_k), max(rms_k), 100 * median(rms_k) / (max(ref) - min(ref)));
+            fprintf("    median RMS from phase avg      %.4f   %.4f   %.4f   (phase avg w_x & w_y, peak-to-peak %.3f N)\n", ...
+                rms_k, max(ref) - min(ref));
         end
     end
 
@@ -4059,6 +4092,10 @@ methods (Access = private)
     function plot_inst_data(obj, ax, ax_target, time, V, ref, ref_label, index, dual_plot, plot_idx, ...
             cur_sel, color_params, ylabs)
         color = obj.get_curve_color(cur_sel, color_params, index);
+        % opaque, lightened towards white (savefig drops the alpha of an
+        % RGBA line colour, which reset the saved lines to the default
+        % colours)
+        line_color = 1 - 0.6 * (1 - color);
         legend_entry = obj.get_aligned_legend_entry(cur_sel, index) + ...
             " (" + size(V, 2) + " wingbeats)";
         if length(obj.inds) == 1 && length(obj.selection) == 1
@@ -4068,7 +4105,7 @@ methods (Access = private)
             if dual_plot
                 if plot_idx == 1, yyaxis(a, 'left'); else, yyaxis(a, 'right'); end
             end
-            h = plot(a, time, V, 'Color', [color 0.25], 'LineWidth', 0.5, ...
+            h = plot(a, time, V, 'Color', line_color, 'LineWidth', 0.5, ...
                 'LineStyle', '-', 'Marker', 'none', 'HandleVisibility', 'off');
             h(1).HandleVisibility = 'on';
             h(1).DisplayName = legend_entry;

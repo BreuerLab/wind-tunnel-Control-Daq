@@ -18,22 +18,31 @@ function [c, H, info] = lift_vort_fit(phi, val, rate, freq, H, mode, sig)
 %          "both" : both together (Hermite-type fit, w_x & w_y). Each
 %                   sample gives 2 equations, so up to twice the harmonics
 %                   of a value-only fit can be resolved
-%   sig  - (both only) noise SDs used to weight the two kinds of equation:
-%          sig.x (N) and sig.y (N/s), scalars or one per sample. Each
-%          equation is divided by its SD (inverse-variance weighting).
-%          Default: sig.y = 2*pi*freq*sig.x, i.e. the value and the
-%          derivative per radian of phase weighted equally
+%   sig  - measurement noise SDs: sig.x (N) of the values and sig.y (N/s)
+%          of the rates, scalars or one per sample. "both" divides each
+%          equation by its SD (inverse-variance weighting); all modes use
+%          them for info.cov. Default: sig.x = 1, sig.y = 2*pi*freq*sig.x
+%          (value and derivative per radian of phase weighted equally).
+%          Use the measurement noise here, not the scatter about the phase
+%          average: real wingbeat-to-wingbeat variation is in both
+%          estimates alike and says nothing about which one is noisier.
 %
 %   c    - (2H+1) x 1 coefficients in harmonic_basis order; evaluate
 %          with harmonic_basis(phi_eval, H) * c
 %   H    - harmonics actually used
-%   info - .n_val, .n_rate (equations used), .rms_val (N), .rms_rate (N/s)
-%          residuals of the fit
+%   info - .n_val, .n_rate   equations used
+%          .rms_val (N), .rms_rate (N/s)   RMS residuals
+%          .ss_val, .ss_rate  residual sums of squares
+%          .K                 unknowns fitted (2H+1, or 2H for "rate")
+%          .cov               (2H+1)^2 covariance of c from the noise sig
+%                             (measurement noise only)
 %
 % Samples with NaN are left out. Returns c = NaN(...) if nothing can be
 % fitted.
 
     if nargin < 7, sig = struct(); end
+    if ~isfield(sig, 'x') || isempty(sig.x), sig.x = 1; end
+    if ~isfield(sig, 'y') || isempty(sig.y), sig.y = 2*pi*freq*sig.x; end
     mode = string(mode);
     phi = double(phi(:));
     val = double(val(:));
@@ -45,8 +54,6 @@ function [c, H, info] = lift_vort_fit(phi, val, rate, freq, H, mode, sig)
     use_rate = mode == "rate"  || mode == "both";
     ok_v = use_val  & isfinite(phi) & isfinite(val);
     ok_r = use_rate & isfinite(phi) & isfinite(rate);
-    if ~use_val,  ok_v(:) = false; end
-    if ~use_rate, ok_r(:) = false; end
     nv = nnz(ok_v);  nr = nnz(ok_r);
 
     % harmonics the samples can determine: 2H+1 unknowns for the values,
@@ -61,33 +68,49 @@ function [c, H, info] = lift_vort_fit(phi, val, rate, freq, H, mode, sig)
             error("lift_vort_fit: mode must be ""value"", ""rate"" or ""both"", got ""%s""", mode)
     end
     H = min(round(H), Hmax);
-    info = struct('n_val', nv, 'n_rate', nr, 'rms_val', NaN, 'rms_rate', NaN);
+    info = struct('n_val', nv, 'n_rate', nr, 'rms_val', NaN, 'rms_rate', NaN, ...
+        'ss_val', NaN, 'ss_rate', NaN, 'K', NaN, 'cov', []);
     if H < 0 || (mode == "rate" && H < 1)
         H = max(H, 0);
         c = nan(2*H + 1, 1);
+        info.cov = nan(2*H + 1);
         return
     end
+    K = 2*H + 1;
 
     A  = harmonic_basis(phi(ok_v), H);                 % values
     Ad = harmonic_basis(phi(ok_r), H, 1) * freq;       % d/dt (N/s per coef)
+    sx = pick(sig.x, ok_v);
+    sy = pick(sig.y, ok_r);
 
     switch mode
         case "value"
-            c = lsqminnorm(A, val(ok_v));
+            M = A ./ sx;  b = val(ok_v) ./ sx;
+            c = lsqminnorm(M, b);
+            info.cov = pinv(M' * M);
+            info.K = K;
         case "rate"
-            c = [0; lsqminnorm(Ad(:, 2:end), rate(ok_r))];
+            M = Ad(:, 2:end) ./ sy;  b = rate(ok_r) ./ sy;
+            c = [0; lsqminnorm(M, b)];
+            info.cov = zeros(K);
+            info.cov(2:end, 2:end) = pinv(M' * M);
+            info.K = K - 1;
         case "both"
-            if ~isfield(sig, 'x') || isempty(sig.x), sig.x = 1; end
-            if ~isfield(sig, 'y') || isempty(sig.y), sig.y = 2*pi*freq*sig.x; end
-            sx = pick(sig.x, ok_v);
-            sy = pick(sig.y, ok_r);
             M = [A ./ sx; Ad ./ sy];
             b = [val(ok_v) ./ sx; rate(ok_r) ./ sy];
             c = lsqminnorm(M, b);
+            info.cov = pinv(M' * M);
+            info.K = K;
     end
 
-    if nv > 0, info.rms_val  = sqrt(mean((A*c  - val(ok_v)).^2)); end
-    if nr > 0, info.rms_rate = sqrt(mean((Ad*c - rate(ok_r)).^2)); end
+    if nv > 0
+        r = A*c - val(ok_v);
+        info.ss_val = sum(r.^2);  info.rms_val = sqrt(mean(r.^2));
+    end
+    if nr > 0
+        r = Ad*c - rate(ok_r);
+        info.ss_rate = sum(r.^2);  info.rms_rate = sqrt(mean(r.^2));
+    end
 end
 
 % scalar, or the entries of a per-sample vector at the samples used

@@ -28,14 +28,27 @@ function W = inst_lift_wingbeats(lift_x, lift_rate, tau, freq, H, phi_eval, imag
 %     W.vortX   y*w_x alone      (values)
 %     W.vortY   x*w_y alone      (derivatives, mean 0 as for lift.vortY)
 %     W.vortXY  w_x & w_y        (values and derivatives together)
-%   The two estimates are weighted by their per-frame scatter (W.sig),
-%   taken as the RMS residual of value-only / rate-only fits of all frames
-%   pooled over the phase (this includes real wingbeat-to-wingbeat
-%   variation as well as measurement noise).
-%   Also returned: W.phi (per used wingbeat, the frame phases within it,
-%   cell), W.val / W.rate (the frame values, cell), W.cycle (wingbeat
-%   number in the recording), W.first_frame, W.H (harmonics used, 3 x
-%   num wingbeats: value, rate, both), W.num_frames, W.num_skipped.
+%
+%   Weights of w_x & w_y: the MEASUREMENT NOISE of the two estimates
+%   (W.noise), from the residuals of each wingbeat's frames about its own
+%   value-only / rate-only fit, pooled over the wingbeats:
+%       noise^2 = sum(residual^2) / sum(frames - unknowns).
+%   Real wingbeat-to-wingbeat variation is fitted by each wingbeat's own
+%   curve, so it doesn't count as noise (the scatter about the phase
+%   average would include it, and it is in both estimates alike). Assumes
+%   H harmonics resolve the real lift of one wingbeat.
+%
+%   Diagnostics (RMS over phi_eval, averaged over the wingbeats), each a
+%   1 x 3 row for [y*w_x, x*w_y, w_x & w_y]:
+%     W.pred_err - error of one wingbeat's curve from the measurement
+%                  noise alone (from the fit covariance)
+%     W.spread   - SD across the wingbeats (real variation + noise)
+%   so sqrt(spread^2 - pred_err^2) estimates the real wingbeat-to-wingbeat
+%   variation (W.real_var). x*w_y has no mean, so its spread is of the
+%   curves with their means removed.
+%   Also: W.phi / W.val / W.rate (frames of each used wingbeat, cell),
+%   W.cycle, W.first_frame, W.H (harmonics used, 3 x wingbeats: value,
+%   rate, both), W.num_frames, W.num_skipped.
 
     if nargin < 7, image = []; end
     if nargin < 8, opts = struct(); end
@@ -62,17 +75,13 @@ function W = inst_lift_wingbeats(lift_x, lift_rate, tau, freq, H, phi_eval, imag
     counts = arrayfun(@(m) nnz(cyc == m), cycles);
     min_frames = max(3, floor(opts.min_frac * median(counts)));
 
-    % ---- per-frame scatter for the weights (all frames pooled) ------------
-    [~, ~, ix] = lift_vort_fit(tau(good), lift_x(good), [], freq, H, "value");
-    [~, ~, ir] = lift_vort_fit(tau(good), [], lift_rate(good), freq, H, "rate");
-    W.sig = struct('x', ix.rms_val, 'y', ir.rms_rate);
-
     W.vortX = []; W.vortY = []; W.vortXY = [];
     W.phi = {}; W.val = {}; W.rate = {};
     W.cycle = []; W.first_frame = []; W.H = zeros(3, 0); W.num_frames = [];
     W.num_skipped = 0;
-    E = @(c, h) harmonic_basis(phi_eval, h) * c;
 
+    % ---- pass 1: resolved wingbeats, single-estimate fits, noise ----------
+    used = {};
     for m = cycles
         idx = find(cyc == m);
         i1 = idx(1);  i2 = idx(end);
@@ -80,20 +89,56 @@ function W = inst_lift_wingbeats(lift_x, lift_rate, tau, freq, H, phi_eval, imag
             ~gap_after(i1 - 1) && ~gap_after(i2) && ...         % joined to the wingbeats around it
             ~any(gap_after(i1:i2-1)) && ...                     % no missing frames inside
             numel(idx) >= min_frames && all(good(idx));
-        if ~resolved
+        if resolved
+            used{end+1} = idx; %#ok<AGROW>
+        else
             W.num_skipped = W.num_skipped + 1;
-            continue
         end
+    end
+    nw = numel(used);
+    fx = cell(1, nw);  fy = cell(1, nw);
+    ss = zeros(1, 4);   % [ss_val, dof_val, ss_rate, dof_rate]
+    for k = 1:nw
+        idx = used{k};
         p = tau(idx);  v = lift_x(idx);  r = lift_rate(idx);
-        [cx, hx] = lift_vort_fit(p, v, r, freq, H, "value");
-        [cy, hy] = lift_vort_fit(p, v, r, freq, H, "rate");
-        [cb, hb] = lift_vort_fit(p, v, r, freq, H, "both", W.sig);
-        W.vortX(:, end+1)  = E(cx, hx);
-        W.vortY(:, end+1)  = E(cy, hy);
-        W.vortXY(:, end+1) = E(cb, hb);
+        [fx{k}.c, fx{k}.H, ix] = lift_vort_fit(p, v, r, freq, H, "value");
+        [fy{k}.c, fy{k}.H, iy] = lift_vort_fit(p, v, r, freq, H, "rate");
+        if ix.n_val > ix.K,  ss(1:2) = ss(1:2) + [ix.ss_val,  ix.n_val - ix.K];  end
+        if iy.n_rate > iy.K, ss(3:4) = ss(3:4) + [iy.ss_rate, iy.n_rate - iy.K]; end
+    end
+    W.noise = struct('x', sqrt(ss(1) / max(ss(2), 1)), 'y', sqrt(ss(3) / max(ss(4), 1)));
+    if ss(2) == 0 || ss(4) == 0
+        warning("inst_lift_wingbeats:noDof", ...
+            "H = %d leaves no residual degrees of freedom: noise (and the w_x & w_y weights) unknown, lower H", H);
+    end
+
+    % ---- pass 2: combined fits, curves and predicted errors ----------------
+    pred = nan(nw, 3);
+    E = @(h) harmonic_basis(phi_eval, h);
+    pred_rms = @(h, C) sqrt(mean(sum((E(h) * C) .* E(h), 2)));
+    for k = 1:nw
+        idx = used{k};
+        p = tau(idx);  v = lift_x(idx);  r = lift_rate(idx);
+        [cb, hb, ib] = lift_vort_fit(p, v, r, freq, H, "both", W.noise);
+        % covariances of the single-estimate fits with the same noise
+        [~, ~, ix] = lift_vort_fit(p, v, r, freq, fx{k}.H, "value", W.noise);
+        [~, ~, iy] = lift_vort_fit(p, v, r, freq, fy{k}.H, "rate", W.noise);
+        W.vortX(:, end+1)  = E(fx{k}.H) * fx{k}.c;
+        W.vortY(:, end+1)  = E(fy{k}.H) * fy{k}.c;
+        W.vortXY(:, end+1) = E(hb) * cb;
+        pred(k, :) = [pred_rms(fx{k}.H, ix.cov), pred_rms(fy{k}.H, iy.cov), pred_rms(hb, ib.cov)];
         W.phi{end+1} = p;  W.val{end+1} = v;  W.rate{end+1} = r;
-        W.cycle(end+1) = m;  W.first_frame(end+1) = i1;
-        W.H(:, end+1) = [hx; hy; hb];
+        W.cycle(end+1) = cyc(idx(1));  W.first_frame(end+1) = idx(1);
+        W.H(:, end+1) = [fx{k}.H; fy{k}.H; hb];
         W.num_frames(end+1) = numel(idx);
     end
+
+    W.pred_err = mean(pred, 1, "omitnan");
+    if nw > 1
+        sd = @(V) sqrt(mean(var(V, 0, 2)));
+        W.spread = [sd(W.vortX), sd(W.vortY - mean(W.vortY, 1)), sd(W.vortXY)];
+    else
+        W.spread = nan(1, 3);
+    end
+    W.real_var = sqrt(max(W.spread.^2 - W.pred_err.^2, 0));
 end
