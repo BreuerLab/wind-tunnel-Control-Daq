@@ -88,6 +88,20 @@ switch avg_type
                 error("Plotting phase averaged results not currently supported")
                 phase_avg_plots(S);
             end
+
+            % Per-frame (time-resolved) lift for phaseAvg_UI's "force: inst"
+            % variables (inst_lift_case): loads the .vc7 frames a second
+            % time. Saving the shared file above dropped any earlier
+            % lift_frames, so without this step they must be redone with
+            % main_inst_lift.
+            if isfield(bools, 'inst_lift') && bools.inst_lift && ~bools.turbine
+                il_opts = struct('method', binned_method_name(bools), 'nondim', bools.nondim, ...
+                    'RPCA', bools.RPCA);
+                if isfield(bools, 'num_workers'), il_opts.num_workers = bools.num_workers; end
+                il_version = "";
+                if isfield(bools, 'version'), il_version = string(bools.version); end
+                inst_lift_case(PIV_case_name, save_filepath_local, il_version, il_opts);
+            end
         end
         if particle
             if ~particle_only

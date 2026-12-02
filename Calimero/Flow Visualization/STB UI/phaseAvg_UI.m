@@ -27,6 +27,8 @@ classdef phaseAvg_UI < handle
         % version (u*w = lift_vel, (u-U)*u = drag_vel included)
         HR_BAND_FORCE_NAMES = ["lift.vortX", "drag.tot", "drag.vortY", "drag.vortZ", "lift_vel", "drag_vel"];
         NUM_VARS = 4; % variables plotted at once (Variables panel)
+        % points per wingbeat the "force: inst" fits are drawn with
+        INST_EVAL_POINTS = 200;
         cur_types = ["flexible";"UP_one_flexible";"UP_two_flexible"];
         downstream_distance_labels = ["x = 0.9m"; "x = 1.3m"; "x = 1.7m"];
         new_flapper_downstream_types = ["x1";"x2";"x3";"x4";"x5";"MPS"];
@@ -60,7 +62,9 @@ properties
     active_names;
     active_labels;
 
-    force_var_types = ["y*w_x", "x*w_y", "(u-U)*w", "u*w",...
+    % "w_x & w_y": lift fitted through y*w_x (value) and the per-bin w_y
+    % rate (time derivative) together (get_vortXY_lift, lift_vort_fit)
+    force_var_types = ["y*w_x", "x*w_y", "w_x & w_y", "(u-U)*w", "u*w",...
         "Drag - Vorticity", "z*w_y", "y*w_z", "(u-U)*u",...
         "y*w_x (u avg)", "Drag - Vorticity (u avg)",... % (u avg): vorticity of the phase-averaged velocity
         "x*w_y (edge)", "y*w_x (taper)",... % omega_y lift with the tapered edge terms / omega_x lift with the same edge taper (get_wake_lift)
@@ -82,7 +86,7 @@ properties
                 "Wing Position", "Wing Speed", "Wing Acceleration",...
                 "Voltage", "Modeled Voltage", "Current", "Power"];
 
-    force_var_names = ["lift.vortX", "lift.vortY", "lift.vel_diff", "lift_vel",...
+    force_var_names = ["lift.vortX", "lift.vortY", "lift.vortXY", "lift.vel_diff", "lift_vel",...
                     "drag.tot", "drag.vortY", "drag.vortZ", "drag_vel",...
                     "lift_uavg.vortX", "drag_uavg.tot",...
                     "lift.vortY_edge", "lift.vortX_taper",...
@@ -113,7 +117,7 @@ properties
                          "phase_avg_wing_speed", "phase_avg_wing_acc",...
                          "phase_avg_volt", "phase_avg_volt_model", "phase_avg_cur", "phase_avg_power"];
 
-    force_y_labels = ["Lift (N)","Lift (N)","Lift (N)","Lift (N)",...
+    force_y_labels = ["Lift (N)","Lift (N)","Lift (N)","Lift (N)","Lift (N)",...
         "Drag (N)", "Drag (N)", "Drag (N)", "Drag (N)",...
         "Lift (N)", "Drag (N)",...
         "Lift (N)", "Lift (N)",...
@@ -179,6 +183,23 @@ properties
     lc_var_names = ["LC_drag", "LC_lift", "LC_pitch", "LC_volt", "LC_cur", "LC_power"];
     lc_y_labels = ["Drag (N)", "Lift (N)", "Pitch Moment (N m)",...
         "Voltage (V)", "Current (mA)", "Power (mW)"];
+
+    % Time-resolved lift ("force: inst"): one curve per fully resolved
+    % wingbeat, fitted through that wingbeat's frames (per-frame lift
+    % saved by inst_lift_case / main_inst_lift as lift_frames), not
+    % averaged. y*w_x: values alone, x*w_y: w_y rate (derivative) alone,
+    % w_x & w_y: both (inst_lift_wingbeats, lift_vort_fit). Listed under
+    % these names in the dropdown; the "inst: " prefix only keeps the
+    % internal type names unique.
+    inst_var_types = ["y*w_x", "x*w_y", "w_x & w_y"];
+    inst_var_names = ["inst_lift.vortX", "inst_lift.vortY", "inst_lift.vortXY"];
+    inst_y_labels = ["Lift (N)", "Lift (N)", "Lift (N)"];
+    % harmonics of the lift fits (w_x & w_y phase average and all "force:
+    % inst" curves); lowered per wingbeat where its frames can't resolve
+    % them (Fit H in the Variables panel)
+    lift_fit_H;
+    % variable type currently selected in the Variables panel
+    var_type;
 
     % "fc = 10*fw + notch": the fc = 10*fw data with the wing resonance
     % band(s) removed (filtered_data_notch in process_trial; only in files
@@ -296,6 +317,8 @@ methods
         obj.force_path = force_measurements_dir(obj.root_path);
 
         obj.inds = [];
+        obj.lift_fit_H = 10;
+        obj.var_type = "kinematics";
         [obj.active_types, obj.active_names, obj.active_labels] = obj.get_all_variable_options();
         % bj.force_var_types = ["Lift - Vorticity", "y*\omega_x", "x*\omega_y", "u*w", "BA: y*\omega_x",...
         %     "Drag - Vorticity", "z*\omega_y", "y*\omega_z", "(u-U)*u", "BA: (u-U)*u"];
@@ -388,7 +411,7 @@ methods
 
         sidebar_grid = uigridlayout(option_panel, [22, 1]);
         sidebar_grid.ColumnWidth = {'1x'};
-        sidebar_grid.RowHeight = {30, 30, 30, 30, 30, 30, 30, 110, 30, 30, 30, 380, 30, 0, 30, 30, 30, 30, 24, 30, 30, 30};
+        sidebar_grid.RowHeight = {30, 30, 30, 30, 30, 30, 30, 110, 30, 30, 30, 409, 30, 0, 30, 30, 30, 30, 24, 30, 30, 30};
         sidebar_grid.Padding = [10 10 10 10];
         sidebar_grid.RowSpacing = 6;
         if isprop(sidebar_grid, "Scrollable")
@@ -545,7 +568,7 @@ methods
 
         param_grid = uigridlayout(param_panel, [6, 1]);
         param_grid.ColumnWidth = {'1x'};
-        param_grid.RowHeight = {175, 30, 25, 30, 30, 30};
+        param_grid.RowHeight = {204, 30, 25, 30, 30, 30};
         param_grid.Padding = [10 8 10 8];
         param_grid.RowSpacing = 4;
 
@@ -557,11 +580,12 @@ methods
         var_panel.Layout.Column = 1;
         var_panel.Title = "Variables";
 
-        var_grid = uigridlayout(var_panel, [obj.NUM_VARS + 1, 2]);
+        % (last row: harmonics of the w_x & w_y and "force: inst" fits)
+        var_grid = uigridlayout(var_panel, [obj.NUM_VARS + 2, 2]);
         % label column only as wide as "Type" ('fit'), the rest for the
         % variable names
         var_grid.ColumnWidth = {'fit', '1x'};
-        var_grid.RowHeight = repmat({25}, 1, obj.NUM_VARS + 1);
+        var_grid.RowHeight = repmat({25}, 1, obj.NUM_VARS + 2);
         var_grid.Padding = [4 6 6 6];
         var_grid.RowSpacing = 4;
         var_grid.ColumnSpacing = 3;
@@ -574,7 +598,7 @@ methods
         var_type_dropdown = uidropdown(var_grid);
         var_type_dropdown.Layout.Row = 1;
         var_type_dropdown.Layout.Column = 2;
-        var_type_dropdown.Items = ["kinematics", "flow", "force", "BA: force", "load cell"];
+        var_type_dropdown.Items = ["kinematics", "flow", "force", "BA: force", "force: inst", "load cell"];
         var_type_dropdown.Value = "kinematics";
 
         [init_types, ~, ~] = obj.get_variable_options(var_type_dropdown.Value);
@@ -594,6 +618,22 @@ methods
             var_dropdowns(k).Items = init_options;
             var_dropdowns(k).Value = "none";
         end
+
+        fit_H_label = uilabel(var_grid);
+        fit_H_label.Layout.Row = obj.NUM_VARS + 2;
+        fit_H_label.Layout.Column = 1;
+        fit_H_label.Text = "Fit H";
+        fit_H_spinner = uispinner(var_grid);
+        fit_H_spinner.Layout.Row = obj.NUM_VARS + 2;
+        fit_H_spinner.Layout.Column = 2;
+        fit_H_spinner.Limits = [1 60];
+        fit_H_spinner.Step = 1;
+        fit_H_spinner.RoundFractionalValues = "on";
+        fit_H_spinner.Value = obj.lift_fit_H;
+        fit_H_spinner.Tooltip = "Harmonics of the lift fits: force w_x & w_y and all force: inst curves " + ...
+            "(lowered per wingbeat where its frames can't resolve them: (N-1)/2 for y*w_x or x*w_y " + ...
+            "alone, (2N-1)/2 for w_x & w_y, N frames per wingbeat)";
+        fit_H_spinner.ValueChangedFcn = @(src, event) fit_H_change(src, event, plot_panel);
 
         b6 = uibutton(param_grid, "state");
         b6.Layout.Row = 2;
@@ -1060,6 +1100,11 @@ methods
             obj.update_plot(plot_panel);
         end
 
+        function fit_H_change(src, ~, plot_panel)
+            obj.lift_fit_H = round(src.Value);
+            obj.update_plot(plot_panel);
+        end
+
         function std_band_change(src, ~, plot_panel)
             obj.std_band = src.Value;
             src.BackgroundColor = obj.get_button_color(obj.std_band);
@@ -1195,7 +1240,7 @@ methods
                     continue
                 end
 
-                cur_ind = find(obj.active_types == selected_values(n), 1);
+                cur_ind = obj.resolve_variable(selected_values(n), obj.var_type);
                 if ~isempty(cur_ind) && ~ismember(cur_ind, obj.inds)
                     obj.inds = [obj.inds cur_ind];
                 end
@@ -1205,15 +1250,31 @@ methods
         end
 
         function updateVariableType(src, ~, plot_panel, var_dropdowns)
+            old_type = obj.var_type;
+            obj.var_type = string(src.Value);
             for k = 1:length(var_dropdowns)
-                updateDropdownItems(src.Value, var_dropdowns(k));
+                updateDropdownItems(old_type, obj.var_type, var_dropdowns(k));
             end
             updateVariableSelection([], [], plot_panel, var_dropdowns);
         end
 
-        function updateDropdownItems(var_type, dropdown)
+        % A variable picked under another type stays selected and keeps
+        % its meaning: shown under its name in the new type if that type
+        % lists the same variable, else as "<type> | <name>" (several
+        % types use the same names, e.g. y*w_x in force and force: inst)
+        function updateDropdownItems(old_type, new_type, dropdown)
             current_value = string(dropdown.Value);
-            dropdown.Items = obj.get_dropdown_items(var_type, current_value);
+            idx = obj.resolve_variable(current_value, old_type);
+            if ~isempty(idx)
+                [new_types, new_names] = obj.get_variable_options(new_type);
+                m = find(new_names == obj.active_names(idx), 1);
+                if ~isempty(m)
+                    current_value = new_types(m);
+                elseif ~contains(current_value, " | ")
+                    current_value = old_type + " | " + current_value;
+                end
+            end
+            dropdown.Items = obj.get_dropdown_items(new_type, current_value);
             dropdown.Value = current_value;
         end
 
@@ -1880,9 +1941,13 @@ methods (Access = private)
 
         % load cell variables last, so the force / flow index ranges
         % (is_force_index, is_flow_index) are unchanged
-        types = [obj.force_var_types, ba_force_types, obj.flow_var_types, obj.kin_var_types, obj.lc_var_types];
-        names = [obj.force_var_names, ba_force_names, obj.flow_var_names, obj.kin_var_names, obj.lc_var_names];
-        labels = [obj.force_y_labels, obj.force_y_labels, obj.flow_y_labels, obj.kin_y_labels, obj.lc_y_labels];
+        % ("force: inst" after them for the same reason)
+        types = [obj.force_var_types, ba_force_types, obj.flow_var_types, obj.kin_var_types, obj.lc_var_types, ...
+            "inst: " + obj.inst_var_types];
+        names = [obj.force_var_names, ba_force_names, obj.flow_var_names, obj.kin_var_names, obj.lc_var_names, ...
+            obj.inst_var_names];
+        labels = [obj.force_y_labels, obj.force_y_labels, obj.flow_y_labels, obj.kin_y_labels, obj.lc_y_labels, ...
+            obj.inst_y_labels];
     end
 
     % Before-averaging (BA) force names (lift_before_avg.*, drag_before_avg.*,
@@ -1924,15 +1989,45 @@ methods (Access = private)
             % frozen-flow forces and the extrapolated-field forces have no
             % per-frame (BA) version
             keep = ~contains(obj.force_var_names, ["_uavg", "_ff"]) & ...
-                ~ismember(obj.force_var_names, ["lift.vortY_edge", "lift.vortX_taper"]) & ...
+                ~ismember(obj.force_var_names, ["lift.vortY_edge", "lift.vortX_taper", "lift.vortXY"]) & ...
                 ~ismember(obj.force_var_names, obj.stored_only_force_names);
             types = types(keep); names = names(keep); labels = labels(keep);
+        elseif strcmp(var_type, "force: inst")
+            types = obj.inst_var_types;
+            names = obj.inst_var_names;
+            labels = obj.inst_y_labels;
         elseif strcmp(var_type, "load cell")
             types = obj.lc_var_types;
             names = obj.lc_var_names;
             labels = obj.lc_y_labels;
         else
             error("invalid var type")
+        end
+    end
+
+    % Index (into active_types / active_names) of a Variables dropdown
+    % value: a name of var_type, or "<type> | <name>" for a variable kept
+    % from another type. [] for "none" or an unknown value.
+    function index = resolve_variable(obj, value, var_type)
+        index = [];
+        value = string(value);
+        if value == "none" || strlength(value) == 0
+            return
+        end
+        if contains(value, " | ")
+            var_type = extractBefore(value, " | ");
+            value = extractAfter(value, " | ");
+        end
+        try
+            [types, names] = obj.get_variable_options(var_type);
+            m = find(types == value, 1);
+        catch
+            m = [];
+        end
+        if ~isempty(m)
+            index = find(obj.active_names == names(m), 1);
+        else
+            index = find(obj.active_types == value, 1);
         end
     end
 
@@ -2315,7 +2410,7 @@ methods (Access = private)
         if ismember(obj.active_names(index), ["LC_lift", "LC_drag"]) && ...
                 strlength(obj.get_single_force_component()) > 0
             label = "Load Cell";
-        elseif obj.is_force_index(index) || obj.is_flow_index(index)
+        elseif obj.is_force_index(index) || obj.is_flow_index(index) || obj.is_inst_index(index)
             label = obj.latex_var_label(type);
         else
             label = obj.escape_latex_text(type);
@@ -2331,6 +2426,18 @@ methods (Access = private)
         if startsWith(type, "BA: ")
             prefix = "BA: ";
             type = extractAfter(type, 4);
+        elseif startsWith(type, "inst: ")
+            prefix = "inst: ";
+            type = extractAfter(type, 6);
+        end
+        % "w_x & w_y" -> $\omega_x$ \& $\omega_y$
+        if contains(type, " & ")
+            parts = strtrim(split(type, "&"));
+            for k = 1:numel(parts)
+                parts(k) = obj.latex_var_label(parts(k));
+            end
+            label = prefix + strjoin(parts, " \& ");
+            return
         end
         tok = regexp(char(type), '^(.*?)(\s\(.*\))?$', 'tokens', 'once');
         expr = string(tok{1});
@@ -2439,17 +2546,22 @@ methods (Access = private)
         tf = startsWith(obj.active_names(index), "LC_");
     end
 
+    % time-resolved lift ("force: inst"), one curve per wingbeat
+    function tf = is_inst_index(obj, index)
+        tf = startsWith(obj.active_names(index), "inst_lift.");
+    end
+
     % Forces in N that can share one y-axis: PIV forces and load cell
     % lift / drag (not pitch, voltage, ...)
     function tf = is_force_like_index(obj, index)
-        tf = obj.is_force_index(index) || ...
+        tf = obj.is_force_index(index) || obj.is_inst_index(index) || ...
             ismember(obj.active_names(index), ["LC_drag", "LC_lift"]);
     end
 
     % Variables computed from the imaging plane data, which lag the
     % motor phase by the wake's convection time
     function tf = is_imaging_plane_index(obj, index)
-        tf = obj.is_force_index(index) || obj.is_flow_index(index);
+        tf = obj.is_force_index(index) || obj.is_flow_index(index) || obj.is_inst_index(index);
     end
 
     function relative_idx = get_force_relative_index(obj, index)
@@ -2960,6 +3072,53 @@ methods (Access = private)
 
             case_files = obj.get_phase_avg_case(cur_sel);
 
+            % Time-resolved lift ("force: inst"): one curve per fully
+            % resolved wingbeat, not averaged, with the phase-averaged
+            % w_x & w_y curve drawn over them for comparison. Same phase
+            % shifts as the phase-averaged PIV curves below.
+            if obj.is_inst_index(index)
+                inst_name = obj.active_names(index);
+                [V, inst_time, ref] = obj.get_inst_lift(case_files, cur_sel, inst_name);
+                if isempty(V)
+                    continue
+                end
+                if obj.PIV_sub && inst_name ~= "inst_lift.vortY" % no 0 Hz omega_y term
+                    body = obj.get_body_lift_vortX(type, amp, cur_sel);
+                    if ~isempty(body)
+                        V = V - body;
+                        if ~isempty(ref), ref = ref - body; end
+                    end
+                end
+                ref_label = "phase avg $\omega_x$ \& $\omega_y$";
+                if inst_name == "inst_lift.vortY" && ~isempty(ref)
+                    % x*w_y carries no mean: compare the shapes
+                    ref = ref - mean(ref, "omitnan");
+                    ref_label = ref_label + " (mean removed)";
+                end
+                n_pts = size(V, 1);
+                kin = stb_load(case_files, "phase_avg_speed");
+                freq_cor = mean(kin.phase_avg_speed);
+                shift_pts = round(flip_frac * n_pts);
+                if obj.conv_shift
+                    dist = obj.get_downstream_dist(type);
+                    if ~isnan(dist)
+                        shift_pts = shift_pts - round(dist / obj.conv_speed * freq_cor * n_pts);
+                    end
+                end
+                phase_offset = old_flapper_compat("phase_offset", type, amp, freq);
+                shift_pts = shift_pts + round(phase_offset * n_pts);
+                V = circshift(V, shift_pts, 1);
+                if ~isempty(ref), ref = circshift(ref(:), shift_pts); end
+                V = obj.subtract_signal_mean(V);
+                ref = obj.subtract_signal_mean(ref);
+                if align_plot_bool
+                    disp("Align: " + inst_name + " curves are not aligned (one curve per wingbeat)")
+                end
+                obj.plot_inst_data(ax, ax_target, inst_time, V, ref, ref_label, index, dual_plot, j, ...
+                    cur_sel, color_params, ylabs);
+                continue
+            end
+
             var_name = obj.active_names(index);
             % frame-to-frame SD within each bin, BA forces only
             var_std = [];
@@ -2967,7 +3126,14 @@ methods (Access = private)
             % BA forces are per-frame forces averaged in processing, so they
             % are always loaded, never calculated live from the averaged field
             is_ba_var = obj.is_ba_force_name(var_name);
-            if obj.is_force_index(index) && obj.calc_bool && ...
+            if var_name == "lift.vortXY"
+                % fitted through the value (y*w_x) and the w_y rate of each
+                % bin (stored or Live Calculate, as the other forces)
+                var = obj.get_vortXY_lift(case_files, cur_sel);
+                if isempty(var)
+                    continue
+                end
+            elseif obj.is_force_index(index) && obj.calc_bool && ...
                     ~ismember(var_name, obj.stored_only_force_names) && ~is_ba_var
                 avg_type = 1;
                 norm_bool = false;
@@ -3088,7 +3254,8 @@ methods (Access = private)
             % either, so its only band is the frame-scatter SE (any
             % method), none if that isn't saved.
             is_integrated = ismember(var_name, ["lift.vortY", "lift.vortY_edge"]);
-            if obj.std_band && isempty(var_std) && obj.is_particle_hr_selection(cur_sel)
+            if obj.std_band && isempty(var_std) && obj.is_particle_hr_selection(cur_sel) && ...
+                    var_name ~= "lift.vortXY" % no saved band for the fitted curve
                 if obj.hrpp_err_method == "se_frames" || is_integrated
                     var_std = obj.get_hr_curve_band(case_files, var_name, numel(var), cur_sel, "_hr_se_frames");
                     if is_integrated && isempty(var_std)
@@ -3119,25 +3286,30 @@ methods (Access = private)
             added_mass = get_added_mass(phase_avg_wing_pos, phase_avg_wing_speed, phase_avg_wing_acc);
 
             if obj.is_force_index(index) && obj.PIV_sub
+                % w_x & w_y takes its mean from y*w_x: subtract that
+                sub_name = var_name;
+                if var_name == "lift.vortXY"
+                    sub_name = "lift.vortX";
+                end
                 [file_path_t, secondary_file_path_t] = obj.get_PIV_sub_file_paths(type, amp);
 
-                if ~ismember(var_name, ["lift.vortY", "lift.vortY_edge", "lift_ff.vortY", "lift_ff.vortY_edge", ...
+                if ~ismember(sub_name, ["lift.vortY", "lift.vortY_edge", "lift_ff.vortY", "lift_ff.vortY_edge", ...
                         "lift_before_avg.vortY", "lift_before_avg.vortY_edge"]) % no 0 Hz omega_y term
-                if obj.calc_bool && ~ismember(var_name, obj.stored_only_force_names) && ~is_ba_var
+                if obj.calc_bool && ~ismember(sub_name, obj.stored_only_force_names) && ~is_ba_var
                     % Compute aerodynamic forces
                     norm_bool = false;
-                    [bod_var, bod_err] = get_PIV_force(file_path_t, "", var_name, 0, norm_bool, default_trim_bounds());
+                    [bod_var, bod_err] = get_PIV_force(file_path_t, "", sub_name, 0, norm_bool, default_trim_bounds());
                     var = var - bod_var;
-                elseif startsWith(var_name, ["lift_ff", "drag_ff"]) && ...
-                        ~obj.file_has_var(secondary_file_path_t, var_name)
+                elseif startsWith(sub_name, ["lift_ff", "drag_ff"]) && ...
+                        ~obj.file_has_var(secondary_file_path_t, sub_name)
                     % frozen-flow force of a time average processed before
                     % it was added: computed live (zero frozen d/dx)
                     norm_bool = false;
                     try
-                        [bod_var, ~] = get_PIV_force(file_path_t, "", var_name, 0, norm_bool, default_trim_bounds());
+                        [bod_var, ~] = get_PIV_force(file_path_t, "", sub_name, 0, norm_bool, default_trim_bounds());
                         var = var - bod_var;
                     catch err
-                        disp("No " + obj.PIV_sub_case + " subtraction for " + var_name + ...
+                        disp("No " + obj.PIV_sub_case + " subtraction for " + sub_name + ...
                             " (" + cur_sel + "): " + err.message)
                     end
                 else
@@ -3148,23 +3320,23 @@ methods (Access = private)
                     else
                         sub_file = secondary_file_path_t;
                     end
-                    if ~obj.file_has_var(sub_file, var_name)
-                        msg = var_name + " not saved for the " + obj.PIV_sub_case +...
+                    if ~obj.file_has_var(sub_file, sub_name)
+                        msg = sub_name + " not saved for the " + obj.PIV_sub_case +...
                             " subtraction case of " + cur_sel + " (older processing) - not plotted";
-                        if ismember(var_name, obj.stored_only_force_names)
+                        if ismember(sub_name, obj.stored_only_force_names)
                             msg = msg + ". Rerun time_avg_STB on that case for the extrapolated forces";
                         end
                         disp(msg)
                         continue
                     end
-                    if contains(var_name, ".")
-                        abbrv_name = extractBefore(var_name, ".");
+                    if contains(sub_name, ".")
+                        abbrv_name = extractBefore(sub_name, ".");
                         d2 = stb_load(sub_file, abbrv_name);
                     else
-                        d2 = stb_load(sub_file, var_name);
+                        d2 = stb_load(sub_file, sub_name);
                     end
 
-                    body_var = eval("d2." + var_name);
+                    body_var = eval("d2." + sub_name);
                     var = var - body_var;
                 end
                 end
@@ -3675,6 +3847,249 @@ methods (Access = private)
                 intervals = [t_start, 1; 0, t_end];
             end
         end
+    end
+
+    % ---------------------------------------------------------------
+    % Lift fitted through y*w_x and x*w_y together (w_x & w_y)
+    % ---------------------------------------------------------------
+    % y*w_x (lift.vortX) gives the lift itself and the omega_y term its
+    % time derivative (lift.vortY_rate = 2 rho U^2 int int omega_y dA, the
+    % rate lift.vortY is the time integral of). Both are fitted together
+    % with one Fourier series in the wingbeat phase (lift_vort_fit, "both"),
+    % obj.lift_fit_H harmonics.
+
+    % Phase-averaged w_x & w_y lift at the bins (same order and phase as
+    % lift.vortX). c, H: the fit, in the bin-time phase t/T of bin_times
+    % (bin k at (k-1+placement)/num_bins), which is the plotted t/T minus
+    % 1/num_bins. Bins are weighted by their frames: the per-frame SDs of
+    % the two estimates (get_frame_lift_sig) / sqrt(frames in the bin).
+    function [var, c, H] = get_vortXY_lift(obj, case_files, cur_sel)
+        var = [];  c = [];  H = 0;
+        if obj.calc_bool
+            lift = get_PIV_force(case_files, cur_sel, "lift", 1, false, default_trim_bounds());
+        else
+            if ~obj.file_has_var(case_files, "lift")
+                disp("lift not saved for " + cur_sel + " - w_x & w_y not plotted")
+                return
+            end
+            d = stb_load(case_files, "lift");
+            lift = d.lift;
+        end
+        val = double(lift.vortX(:));
+        nb = numel(val);
+        placement = zeros(nb, 1);
+        if obj.file_has_var(case_files, "bin_placement")
+            pp = stb_load(case_files, "bin_placement");
+            if numel(pp.bin_placement) == nb
+                placement = double(pp.bin_placement(:));
+                placement(~isfinite(placement)) = 0;
+            end
+        end
+        phi = ((0:nb-1)' + placement / 100) / nb;   % bin_times / period
+        freq = obj.get_case_wingbeat_freq(case_files, cur_sel);
+
+        if isfield(lift, 'vortY_rate') && numel(lift.vortY_rate) == nb
+            rate = double(lift.vortY_rate(:));
+        elseif isfield(lift, 'vortY') && numel(lift.vortY) == nb
+            % older integral files: the rate from lift.vortY, its periodic
+            % time integral (mean rate lost, which the fit drops anyway)
+            rate = periodic_ddt(double(lift.vortY(:)), phi / freq, 1 / freq);
+            disp("No lift.vortY_rate for " + cur_sel + ": w_y rate from d/dt of lift.vortY (reprocess for the saved rate)")
+        else
+            disp("No omega_y lift for " + cur_sel + " - w_x & w_y not plotted")
+            return
+        end
+
+        % weights: per-frame SDs / sqrt(frames per bin)
+        sig = struct();
+        [sx, sy, sig_src] = obj.get_frame_lift_sig(case_files, freq);
+        if ~isempty(sx)
+            n = ones(nb, 1);
+            if obj.file_has_var(case_files, "bin_count")
+                bc = stb_load(case_files, "bin_count");
+                if numel(bc.bin_count) == nb, n = max(double(bc.bin_count(:)), 1); end
+            end
+            sig.x = sx ./ sqrt(n);
+            sig.y = sy ./ sqrt(n);
+        else
+            sig_src = "value and derivative per radian weighted equally (no per-frame SDs)";
+        end
+
+        [c, H, info] = lift_vort_fit(phi, val, rate, freq, obj.lift_fit_H, "both", sig);
+        var = reshape(harmonic_basis(phi, H) * c, size(lift.vortX));
+        fprintf("w_x & w_y (%s): H = %d, weights from %s; RMS residual %.3g N (value), %.3g N/s (rate)\n", ...
+            cur_sel, H, sig_src, info.rms_val, info.rms_rate);
+    end
+
+    % Per-frame scatter of the two lift estimates: RMS residual of the
+    % per-frame lift (lift_frames) about value-only / rate-only fits over
+    % the phase, else the median frame-to-frame SD within the bins
+    % (lift_before_std); [] if neither is saved
+    function [sx, sy, src] = get_frame_lift_sig(obj, case_files, freq)
+        sx = [];  sy = [];  src = "";
+        if obj.file_has_var(case_files, "lift_frames") && obj.file_has_var(case_files, "norm_frame_pos")
+            d = stb_load(case_files, "lift_frames", "norm_frame_pos");
+            lf = d.lift_frames;
+            phi = double(d.norm_frame_pos(:));
+            if numel(phi) == numel(lf.vortX)
+                ok = isfinite(lf.vortX(:)) & isfinite(lf.vortY_rate(:));
+                [~, ~, ix] = lift_vort_fit(phi(ok), lf.vortX(ok), [], freq, obj.lift_fit_H, "value");
+                [~, ~, ir] = lift_vort_fit(phi(ok), [], lf.vortY_rate(ok), freq, obj.lift_fit_H, "rate");
+                sx = ix.rms_val;  sy = ir.rms_rate;
+                src = sprintf("per-frame scatter (%.3g N, %.3g N/s)", sx, sy);
+                return
+            end
+        end
+        if obj.file_has_var(case_files, "lift_before_std")
+            d = stb_load(case_files, "lift_before_std");
+            if isfield(d.lift_before_std, 'vortX') && isfield(d.lift_before_std, 'vortY_rate')
+                sx = median(d.lift_before_std.vortX, "omitnan");
+                sy = median(d.lift_before_std.vortY_rate, "omitnan");
+                src = sprintf("frame SD within bins (%.3g N, %.3g N/s)", sx, sy);
+            end
+        end
+    end
+
+    % Wingbeat frequency the frame phases advance at (freq_avg, which
+    % frame_to_bin phases with), else the mean phase-averaged speed, else
+    % the case name's
+    function freq = get_case_wingbeat_freq(obj, case_files, cur_sel)
+        freq = NaN;
+        if obj.file_has_var(case_files, "freq_avg")
+            d = stb_load(case_files, "freq_avg");
+            freq = mean(double(d.freq_avg), "omitnan");
+        end
+        if ~(isfinite(freq) && freq > 0) && obj.file_has_var(case_files, "phase_avg_speed")
+            d = stb_load(case_files, "phase_avg_speed");
+            freq = mean(double(d.phase_avg_speed), "omitnan");
+        end
+        if ~(isfinite(freq) && freq > 0)
+            [~, ~, freq] = parse_name(cur_sel);
+        end
+    end
+
+    % Time-resolved lift of every fully resolved wingbeat
+    % (inst_lift_wingbeats) at the plotted phases time = (1:n)/n, one
+    % column per wingbeat, and the phase-averaged w_x & w_y curve at the
+    % same phases (ref, [] if unavailable). The frame phases are put in the
+    % plotted phase of the phase-averaged curves: a bin with mean frame
+    % phase phi is plotted at phi - bin_offset + 0.5/num_bins.
+    function [V, time, ref] = get_inst_lift(obj, case_files, cur_sel, var_name)
+        V = [];  time = [];  ref = [];
+        if ~obj.file_has_var(case_files, "lift_frames")
+            disp("No per-frame lift (lift_frames) for " + cur_sel + ...
+                " - run main_inst_lift (STB Processing) for this case")
+            return
+        end
+        d = stb_load(case_files, "lift_frames", "norm_frame_pos", "num_bins");
+        lf = d.lift_frames;
+        if numel(d.norm_frame_pos) ~= numel(lf.vortX)
+            disp("lift_frames of " + cur_sel + " has " + numel(lf.vortX) + " frames, norm_frame_pos " + ...
+                numel(d.norm_frame_pos) + " - rerun main_inst_lift for this case")
+            return
+        end
+        nb = double(d.num_bins);
+        off = 0;
+        if obj.file_has_var(case_files, "bin_offset")
+            b = stb_load(case_files, "bin_offset");
+            off = double(b.bin_offset);
+        end
+        image = [];
+        if obj.file_has_var(case_files, "frame_table")
+            ft = stb_load(case_files, "frame_table");
+            if isfield(ft.frame_table, 'image') && numel(ft.frame_table.image) >= numel(lf.vortX)
+                image = ft.frame_table.image(1:numel(lf.vortX));
+            end
+        end
+        freq = obj.get_case_wingbeat_freq(case_files, cur_sel);
+
+        n = obj.INST_EVAL_POINTS;
+        time = (1:n) / n;
+        tau = mod(double(d.norm_frame_pos(:)') - off + 0.5 / nb, 1);
+        W = inst_lift_wingbeats(lf.vortX, lf.vortY_rate, tau, freq, obj.lift_fit_H, time, image);
+        switch var_name
+            case "inst_lift.vortX",  V = W.vortX;  hrow = 1;
+            case "inst_lift.vortY",  V = W.vortY;  hrow = 2;
+            otherwise,               V = W.vortXY; hrow = 3;
+        end
+        if isempty(V)
+            disp("No fully resolved wingbeats in " + cur_sel + " (" + W.num_skipped + " incomplete)")
+            return
+        end
+        fprintf("%s, %s: %d wingbeats (%d skipped: at the ends, gaps or NaN lift), %.1f frames each, H = %d; weights %.3g N, %.3g N/s\n", ...
+            cur_sel, var_name, size(V, 2), W.num_skipped, mean(W.num_frames), ...
+            round(median(W.H(hrow, :))), W.sig.x, W.sig.y);
+
+        [~, c, H] = obj.get_vortXY_lift(case_files, cur_sel);
+        if ~isempty(c) && all(isfinite(c))
+            ref = harmonic_basis(time - 1 / nb, H) * c;
+            % how far each wingbeat is from the phase-averaged curve
+            dV = V - ref;
+            if var_name == "inst_lift.vortY"
+                dV = (V - mean(V, 1)) - (ref - mean(ref));   % no mean in x*w_y
+            end
+            rms_k = sqrt(mean(dV.^2, 1));
+            fprintf("  vs phase avg w_x & w_y: RMS difference median %.3g N, mean %.3g N, max %.3g N (median %.0f%% of its peak-to-peak)\n", ...
+                median(rms_k), mean(rms_k), max(rms_k), 100 * median(rms_k) / (max(ref) - min(ref)));
+        end
+    end
+
+    % Steady-case lift.vortX subtracted from y*w_x and w_x & w_y with PIV
+    % Body Sub (as for the phase-averaged curves); [] if not found
+    function body = get_body_lift_vortX(obj, type, amp, cur_sel)
+        body = [];
+        try
+            [file_path_t, secondary_file_path_t] = obj.get_PIV_sub_file_paths(type, amp);
+            if obj.calc_bool
+                body = get_PIV_force(file_path_t, "", "lift.vortX", 0, false, default_trim_bounds());
+            elseif obj.file_has_var(secondary_file_path_t, "lift")
+                d = stb_load(secondary_file_path_t, "lift");
+                body = d.lift.vortX;
+            end
+        catch err
+            disp(err.message)
+        end
+        if isempty(body)
+            disp("No " + obj.PIV_sub_case + " lift.vortX to subtract from the time-resolved lift of " + cur_sel)
+        end
+    end
+
+    % One thin, faint line per wingbeat (one legend entry for them all)
+    % and the phase-averaged reference over them
+    function plot_inst_data(obj, ax, ax_target, time, V, ref, ref_label, index, dual_plot, plot_idx, ...
+            cur_sel, color_params, ylabs)
+        color = obj.get_curve_color(cur_sel, color_params, index);
+        legend_entry = obj.get_aligned_legend_entry(cur_sel, index) + ...
+            " (" + size(V, 2) + " wingbeats)";
+        if length(obj.inds) == 1 && length(obj.selection) == 1
+            legend_entry = obj.get_type_legend_label(index) + " (" + size(V, 2) + " wingbeats)";
+        end
+        for a = [ax, ax_target]
+            if dual_plot
+                if plot_idx == 1, yyaxis(a, 'left'); else, yyaxis(a, 'right'); end
+            end
+            h = plot(a, time, V, 'Color', [color 0.25], 'LineWidth', 0.5, ...
+                'LineStyle', '-', 'Marker', 'none', 'HandleVisibility', 'off');
+            h(1).HandleVisibility = 'on';
+            h(1).DisplayName = legend_entry;
+            if ~isempty(ref)
+                plot(a, time, ref, 'Color', [0 0 0], 'LineWidth', 2.5, 'LineStyle', '--', ...
+                    'DisplayName', ref_label + " - " + obj.escape_latex_text(obj.get_case_label(cur_sel)));
+            end
+            grid(a, 'on');
+            legend(a, Location="best", Interpreter="latex");
+            xlabel(a, "Time over Wingbeat Period (t/T)", Interpreter="latex")
+            xlim(a, [0 1])
+            if dual_plot
+                yyaxis(a, 'left');  ylabel(a, ylabs(1), Interpreter="latex");  a.YAxis(1).Color = 'k';
+                yyaxis(a, 'right'); ylabel(a, ylabs(2), Interpreter="latex");  a.YAxis(2).Color = 'k';
+            else
+                ylabel(a, obj.get_single_axis_label(), Interpreter="latex")
+            end
+            a.FontSize = 18;
+        end
+        disp(legend_entry + ": mean " + mean(V, "all", "omitnan") + " N, wingbeat-to-wingbeat SD " + ...
+            mean(std(V, 0, 2, "omitnan"), "omitnan") + " N")
     end
 
     function plot_data(obj, ax, ax_target, time, var, index, dual_plot, plot_idx, cur_sel, color_params, ylabs, plot_options)
