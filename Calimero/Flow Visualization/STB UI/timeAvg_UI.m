@@ -117,6 +117,9 @@ classdef timeAvg_UI < handle
         % shift mode: unwrap the phase shifts along the x-axis (remove
         % jumps of a whole wingbeat between neighbouring points)
         unwrap_shift;
+        % shift mode: place each STB curve at its true bin-centre phases
+        % (bin_offset + (k - 0.5)/num_bins) rather than (k - 1)/num_bins
+        bin_phase_shift;
 
         % trim limits and center point used by Live Calculate
         % (get_PIV_force -> trim_vel_field); starts from
@@ -349,6 +352,7 @@ classdef timeAvg_UI < handle
             obj.calc_bool = false;
             obj.conv_shift = false;
             obj.unwrap_shift = false;
+            obj.bin_phase_shift = true;
             obj.trim_bounds = default_trim_bounds();
             if ~isfield(obj.trim_bounds, 'unc_mask_mode')
                 obj.trim_bounds.unc_mask_mode = "threshold";
@@ -680,10 +684,10 @@ classdef timeAvg_UI < handle
             % Convection shift for the shift operation (as in phaseAvg_UI
             % and flowField_UI): STB signals are shifted by the convection
             % time from the robot to the imaging plane, kinematics are not
-            shift_grid = uigridlayout(sidebar_grid, [1, 2]);
+            shift_grid = uigridlayout(sidebar_grid, [1, 3]);
             shift_grid.Layout.Row = 15;
             shift_grid.Layout.Column = 1;
-            shift_grid.ColumnWidth = {'1x', '1x'};
+            shift_grid.ColumnWidth = {'1x', '1x', '1x'};
             shift_grid.Padding = [0 0 0 0];
             shift_grid.ColumnSpacing = 4;
 
@@ -711,7 +715,20 @@ classdef timeAvg_UI < handle
             unwrap_button.Tooltip = "Shift operation only: add or subtract whole wingbeats so neighbouring points along the x-axis differ by less than half a wingbeat. Assumes the true shift changes by less than half a wingbeat between neighbouring points";
             unwrap_button.ValueChangedFcn = @(src, event) unwrap_shift_change(src, event, plot_panel);
 
-            operation_dropdown.ValueChangedFcn = @(src, event) operation_change(src, event, plot_panel, [conv_shift_button, unwrap_button]);
+            % bin phase: the phase bins start at a per-case bin_offset
+            % (findBestNumBins2) and the values sit at the bin centres
+            bin_phase_button = uibutton(shift_grid, "state");
+            bin_phase_button.Layout.Row = 1;
+            bin_phase_button.Layout.Column = 3;
+            bin_phase_button.Text = "Bin Phase";
+            bin_phase_button.FontSize = 14;
+            bin_phase_button.Value = obj.bin_phase_shift;
+            bin_phase_button.BackgroundColor = obj.get_button_color(obj.bin_phase_shift);
+            bin_phase_button.Enable = strcmp(obj.operation, "shift");
+            bin_phase_button.Tooltip = "Shift operation only: account for each case's phase-bin placement. Bin k of an STB curve is centred at bin_offset + (k - 0.5)/num_bins wingbeats (bin_offset chosen per case to minimise the phase spread in the bins), not at (k - 1)/num_bins. Off: curves taken as starting at phase 0. Kinematics (DAQ bins) and load cell signals are not corrected";
+            bin_phase_button.ValueChangedFcn = @(src, event) bin_phase_change(src, event, plot_panel);
+
+            operation_dropdown.ValueChangedFcn = @(src, event) operation_change(src, event, plot_panel, [conv_shift_button, unwrap_button, bin_phase_button]);
 
             piv_sub_button = uibutton(sidebar_grid, "state");
             piv_sub_button.Layout.Row = 16;
@@ -1087,6 +1104,14 @@ classdef timeAvg_UI < handle
             function unwrap_shift_change(src, ~, plot_panel)
                 obj.unwrap_shift = src.Value;
                 src.BackgroundColor = obj.get_button_color(obj.unwrap_shift);
+                if strcmp(obj.operation, "shift")
+                    obj.update_plot(plot_panel);
+                end
+            end
+
+            function bin_phase_change(src, ~, plot_panel)
+                obj.bin_phase_shift = src.Value;
+                src.BackgroundColor = obj.get_button_color(obj.bin_phase_shift);
                 if strcmp(obj.operation, "shift")
                     obj.update_plot(plot_panel);
                 end
@@ -2824,8 +2849,9 @@ classdef timeAvg_UI < handle
                     end
 
                     sigs = cell(1, num_vars);
+                    starts = zeros(1, num_vars); % phase of sample 1 (Bin Phase)
                     for k = 1:num_vars
-                        [sigs{k}, measured_freqs(j), wind_speed_acts(j)] = ...
+                        [sigs{k}, measured_freqs(j), wind_speed_acts(j), starts(k)] = ...
                             obj.get_phase_avg_signal(force_vars(k), type, amp, freq, info);
                     end
                     % convection lag of each variable (0 unless Conv. Shift
@@ -2833,8 +2859,10 @@ classdef timeAvg_UI < handle
                     conv_lags = arrayfun(@(v) obj.get_convection_lag(v, type, measured_freqs(j)), force_vars);
 
                     for k = 2:num_vars
-                        shifts(k, j) = obj.wrap_phase_shift(obj.circular_phase_shift(sigs{1}, sigs{k}) - ...
-                            (conv_lags(k) - conv_lags(1)));
+                        % the correlation takes sample 1 as phase 0: a
+                        % later start (Bin Phase) means a larger true lag
+                        shifts(k, j) = obj.wrap_phase_shift(obj.circular_phase_shift(sigs{1}, sigs{k}) + ...
+                            (starts(k) - starts(1)) - (conv_lags(k) - conv_lags(1)));
                         fprintf('%s %g deg %g Hz: %s lags %s by %.3f wingbeats\n', ...
                             type, amp, freq, labels(k), labels(1), shifts(k, j));
                     end
@@ -2993,14 +3021,17 @@ classdef timeAvg_UI < handle
                         continue
                     end
 
-                    [sig, measured_freqs(j), wind_speed_acts(j)] = ...
+                    [sig, measured_freqs(j), wind_speed_acts(j), start] = ...
                         obj.get_phase_avg_signal(force_var, type, amp, freq, info);
                     lag = obj.get_convection_lag(force_var, type, measured_freqs(j));
-                    shifts(j) = obj.wrap_phase_shift(obj.circular_phase_shift(ref.sigs{r}, sig) - ...
-                        (lag - ref.lags(r)));
-                    fprintf('%s: %s %g deg %g Hz lags %s %g deg %g Hz by %.4f wingbeats (%.2f ms)\n', ...
+                    % the correlation takes sample 1 as phase 0: a later
+                    % start (Bin Phase) means a larger true lag
+                    bin_corr = start - ref.starts(r);
+                    shifts(j) = obj.wrap_phase_shift(obj.circular_phase_shift(ref.sigs{r}, sig) + ...
+                        bin_corr - (lag - ref.lags(r)));
+                    fprintf('%s: %s %g deg %g Hz lags %s %g deg %g Hz by %.4f wingbeats (%.2f ms; bin phase correction %+.4f wingbeats)\n', ...
                         var_label, type, amp, freq, ref.points.types(r), ref.points.amps(r), ...
-                        ref.points.freqs(r), shifts(j), 1000 * shifts(j) / measured_freqs(j));
+                        ref.points.freqs(r), shifts(j), 1000 * shifts(j) / measured_freqs(j), bin_corr);
                     if is_stb_var
                         if obj.conv_shift
                             expected(j) = 0;
@@ -3061,11 +3092,12 @@ classdef timeAvg_UI < handle
             n = length(ref.points.freqs);
             ref.sigs = cell(1, n);
             ref.lags = zeros(1, n);
+            ref.starts = zeros(1, n);
             for r = 1:n
                 if ref.points.freqs(r) == 0
                     continue
                 end
-                [sig, f_meas] = obj.get_phase_avg_signal(force_var, ref.points.types(r), ...
+                [sig, f_meas, ~, ref.starts(r)] = obj.get_phase_avg_signal(force_var, ref.points.types(r), ...
                     ref.points.amps(r), ref.points.freqs(r), info);
                 ref.lags(r) = obj.get_convection_lag(force_var, ref.points.types(r), f_meas);
                 ref.sigs{r} = sig;
@@ -3173,11 +3205,14 @@ classdef timeAvg_UI < handle
         % Phase-averaged signal of a variable for one flapping case, with
         % the case's measured wingbeat frequency and wind speed
         % (info: the selection, for its HR / RPCA / HRPP variant)
-        function [var, measured_freq, wind_speed_act] = get_phase_avg_signal(obj, force_var, type, amp, freq, info)
+        % phase_start: phase (wingbeats) of the signal's first sample, see
+        % get_bin_phase_start (0 for load cell / kinematics signals)
+        function [var, measured_freq, wind_speed_act, phase_start] = get_phase_avg_signal(obj, force_var, type, amp, freq, info)
             name = obj.get_case_name(type, amp, freq);
             name = obj.add_variant_suffix(name, info);
             suffix = "_phase_avg";
             case_files = obj.get_case(name, suffix);
+            phase_start = 0;
 
             d = stb_load_centre(case_files, "U", "U_act", "freq_avg");
             F = d;
@@ -3217,6 +3252,30 @@ classdef timeAvg_UI < handle
             if phase_offset ~= 0
                 var = circshift(var, round(phase_offset*length(var)));
             end
+
+            if obj.bin_phase_shift && obj.get_var_category(force_var) ~= "kinematics"
+                phase_start = obj.get_bin_phase_start(case_files, numel(var));
+            end
+        end
+
+        % Phase (wingbeats) of the first sample of a case's STB phase-
+        % averaged curves: bin k covers bin_offset + [k-1, k)/num_bins of
+        % the wingbeat and both the bin averages and the harmonic
+        % regression values sit at its centre, so sample 1 is at
+        % bin_offset + 0.5/num_bins. bin_offset is chosen per case
+        % (findBestNumBins2) and is 0 in files without it.
+        function phase_start = get_bin_phase_start(~, case_files, n)
+            bin_offset = 0;
+            num_bins = n;
+            if stb_has_var(case_files, "bin_offset")
+                d = stb_load(case_files, "bin_offset");
+                bin_offset = double(d.bin_offset);
+            end
+            if stb_has_var(case_files, "num_bins")
+                d = stb_load(case_files, "num_bins");
+                num_bins = double(d.num_bins);
+            end
+            phase_start = bin_offset + 0.5 / num_bins;
         end
 
         function tf = is_load_cell_var(~, force_var)
