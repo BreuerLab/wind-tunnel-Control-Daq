@@ -791,6 +791,7 @@ classdef timeAvg_UI < handle
             y_norm_button.Text = "Normalize Y-axis";
             y_norm_button.FontSize = 18;
             y_norm_button.BackgroundColor = obj.COLOR_INACTIVE;
+            y_norm_button.Tooltip = "Normalize the y-axis variables. Shift operation: phase shift in wingbeats when on, in ms when off";
             y_norm_button.ValueChangedFcn = @(src, event) y_norm_change(src, event, plot_panel);
 
             % Put the two selected variables on separate left/right y-axes
@@ -2826,13 +2827,14 @@ classdef timeAvg_UI < handle
                     for k = 1:num_vars
                         [sigs{k}, measured_freqs(j), wind_speed_acts(j)] = ...
                             obj.get_phase_avg_signal(force_vars(k), type, amp, freq, info);
-                        if obj.conv_shift
-                            sigs{k} = obj.apply_convection_shift(sigs{k}, force_vars(k), type, measured_freqs(j));
-                        end
                     end
+                    % convection lag of each variable (0 unless Conv. Shift
+                    % is on and it's an STB variable), removed exactly
+                    conv_lags = arrayfun(@(v) obj.get_convection_lag(v, type, measured_freqs(j)), force_vars);
 
                     for k = 2:num_vars
-                        shifts(k, j) = obj.circular_phase_shift(sigs{1}, sigs{k});
+                        shifts(k, j) = obj.wrap_phase_shift(obj.circular_phase_shift(sigs{1}, sigs{k}) - ...
+                            (conv_lags(k) - conv_lags(1)));
                         fprintf('%s %g deg %g Hz: %s lags %s by %.3f wingbeats\n', ...
                             type, amp, freq, labels(k), labels(1), shifts(k, j));
                     end
@@ -2846,6 +2848,8 @@ classdef timeAvg_UI < handle
                         shifts(k,:) = obj.unwrap_phase_shifts(x_var, shifts(k,:));
                     end
                 end
+                % Normalize Y-axis off: wingbeats -> ms
+                shifts = obj.scale_phase_shift(shifts, measured_freqs);
 
                 for k = 2:num_vars
                     color = colors((i - 1) * (num_vars - 1) + k - 1, :);
@@ -2863,7 +2867,7 @@ classdef timeAvg_UI < handle
 
             yl = yline(ax, 0, "k");
             yl.HandleVisibility = "off";
-            ylabel(ax, "Phase shift (wingbeats)")
+            ylabel(ax, "Phase shift " + obj.get_phase_shift_unit())
             title(ax, "Lag behind " + labels(1), FontSize=14, FontWeight="normal")
         end
 
@@ -2892,17 +2896,20 @@ classdef timeAvg_UI < handle
             ref_label = obj.get_curve_label(ref_info);
             num_ref = length(ref_points.freqs);
             ref_sigs = cell(1, num_ref);
+            ref_lags = zeros(1, num_ref); % convection lag (wingbeats)
             for r = 1:num_ref
                 if ref_points.freqs(r) == 0
                     continue
                 end
                 [sig, f_meas] = obj.get_phase_avg_signal(force_var, ref_points.types(r), ...
                     ref_points.amps(r), ref_points.freqs(r), ref_info);
-                if obj.conv_shift
-                    sig = obj.apply_convection_shift(sig, force_var, ref_points.types(r), f_meas);
-                end
+                ref_lags(r) = obj.get_convection_lag(force_var, ref_points.types(r), f_meas);
                 ref_sigs{r} = sig;
             end
+            % lag expected from pure convection at conv_speed (dashed
+            % lines): only for STB variables, and 0 with Conv. Shift on
+            conv_speed = plane_downstream_dists("conv_speed");
+            is_stb_var = ~ismember(obj.get_var_category(force_var), ["kinematics", "load cell"]);
 
             colors = lines(max(1, num_sel - 1));
             any_plotted = false;
@@ -2916,6 +2923,7 @@ classdef timeAvg_UI < handle
                 curve_label = obj.get_curve_label(info);
 
                 shifts = NaN(1, num_points);
+                expected = NaN(1, num_points); % pure convection, wingbeats
                 measured_freqs = points.freqs;
                 wind_speed_acts = NaN(1, num_points);
                 for j = 1:num_points
@@ -2936,13 +2944,21 @@ classdef timeAvg_UI < handle
 
                     [sig, measured_freqs(j), wind_speed_acts(j)] = ...
                         obj.get_phase_avg_signal(force_var, type, amp, freq, info);
-                    if obj.conv_shift
-                        sig = obj.apply_convection_shift(sig, force_var, type, measured_freqs(j));
-                    end
-                    shifts(j) = obj.circular_phase_shift(ref_sigs{r}, sig);
-                    fprintf('%s: %s %g deg %g Hz lags %s %g deg %g Hz by %.3f wingbeats\n', ...
+                    lag = obj.get_convection_lag(force_var, type, measured_freqs(j));
+                    shifts(j) = obj.wrap_phase_shift(obj.circular_phase_shift(ref_sigs{r}, sig) - ...
+                        (lag - ref_lags(r)));
+                    fprintf('%s: %s %g deg %g Hz lags %s %g deg %g Hz by %.4f wingbeats (%.2f ms)\n', ...
                         var_label, type, amp, freq, ref_points.types(r), ref_points.amps(r), ...
-                        ref_points.freqs(r), shifts(j));
+                        ref_points.freqs(r), shifts(j), 1000 * shifts(j) / measured_freqs(j));
+                    if is_stb_var
+                        if obj.conv_shift
+                            expected(j) = 0;
+                        else
+                            d_diff = obj.get_robot_to_plane_dist(type) - ...
+                                obj.get_robot_to_plane_dist(ref_points.types(r));
+                            expected(j) = d_diff / conv_speed * measured_freqs(j);
+                        end
+                    end
                 end
 
                 [x_var, x_label] = obj.get_x_axis_values(info.x_axis_type, points, measured_freqs, wind_speed_acts);
@@ -2951,8 +2967,19 @@ classdef timeAvg_UI < handle
                 if obj.unwrap_shift
                     shifts = obj.unwrap_phase_shifts(x_var, shifts);
                 end
+                % Normalize Y-axis off: wingbeats -> ms
+                shifts = obj.scale_phase_shift(shifts, measured_freqs);
+                expected = obj.scale_phase_shift(expected, measured_freqs);
 
                 color = colors(i - 1, :);
+                % pure convection prediction (skip when it's just 0)
+                if any(isfinite(expected) & expected ~= 0)
+                    ok = isfinite(expected) & isfinite(x_var);
+                    [xs, o] = sort(x_var(ok));
+                    ys = expected(ok);
+                    pl = plot(ax, xs, ys(o), "--", Color=color, LineWidth=1.5);
+                    pl.DisplayName = curve_label + " (convection at " + conv_speed + " m/s)";
+                end
                 s1 = scatter(ax, x_var, shifts, 125, "filled");
                 s1.Marker = char(obj.get_variable_marker(i - 1));
                 s1.MarkerFaceColor = color;
@@ -2963,10 +2990,51 @@ classdef timeAvg_UI < handle
 
             yl = yline(ax, 0, "k");
             yl.HandleVisibility = "off";
-            ylabel(ax, "Phase shift of " + var_label + " (wingbeats)")
+            ylabel(ax, "Phase shift of " + var_label + " " + obj.get_phase_shift_unit())
             title(ax, "Lag behind " + ref_label, FontSize=14, FontWeight="normal")
             if ~any_plotted
                 subtitle(ax, "No points matching the first case", FontSize=12)
+            end
+        end
+
+        % Convection lag (wingbeats) of a variable's signal at an imaging
+        % plane: robot-to-plane distance / conv_speed * wingbeat frequency.
+        % 0 when Conv. Shift is off, for kinematics / load cell variables
+        % (measured at the robot) and for cases with no distance. The shift
+        % plots subtract it from the measured shift; a pure time shift moves
+        % the cross-correlation peak by exactly this, so this is the same as
+        % shifting the signals but without rounding to whole bins.
+        function lag = get_convection_lag(obj, force_var, type, freq_cor)
+            lag = 0;
+            if ~obj.conv_shift || ismember(obj.get_var_category(force_var), ["kinematics", "load cell"])
+                return
+            end
+            dist = obj.get_robot_to_plane_dist(type);
+            if isnan(dist)
+                disp("No downstream distance defined for " + type + ", not shifted")
+                return
+            end
+            lag = dist / plane_downstream_dists("conv_speed") * freq_cor;
+        end
+
+        % Phase shift into [-0.5, 0.5) wingbeats
+        function s = wrap_phase_shift(~, s)
+            s = mod(s + 0.5, 1) - 0.5;
+        end
+
+        % Shift plots: wingbeats with Normalize Y-axis on, otherwise time
+        % in ms (shift / measured wingbeat frequency of each point)
+        function s = scale_phase_shift(obj, s, freqs)
+            if ~obj.y_norm
+                s = 1000 * s ./ freqs;
+            end
+        end
+
+        function unit = get_phase_shift_unit(obj)
+            if obj.y_norm
+                unit = "(wingbeats)";
+            else
+                unit = "(ms)";
             end
         end
 
