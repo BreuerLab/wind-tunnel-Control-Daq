@@ -2903,20 +2903,33 @@ classdef timeAvg_UI < handle
             ref_pos = positions(1);
             by_position = numel(unique(positions)) > 1 && ...
                 infos(1).x_axis_type ~= "downstream distance";
-            group_keys = strings(1, num_sel);
-            for i = 1:num_sel
-                group_keys(i) = obj.get_shift_group_key(infos(i));
-            end
             ref_idx = NaN(1, num_sel);
             for i = 1:num_sel
                 if by_position
                     if positions(i) == ref_pos
                         continue % a reference itself
                     end
-                    r = find(group_keys == group_keys(i) & positions == ref_pos, 1);
+                    candidates = find(positions == ref_pos);
+                    r = [];
+                    diffs = strings(0);
+                    for c = candidates
+                        d = obj.get_shift_setting_diffs(infos(i), infos(c));
+                        if isempty(d)
+                            r = c;
+                            break
+                        end
+                        diffs(end+1) = obj.get_curve_label(infos(c)) + " (differs in: " + strjoin(d, ", ") + ")"; %#ok<AGROW>
+                    end
                     if isempty(r)
-                        fprintf('%s: no %s case with the same settings in the list, skipped\n', ...
+                        fprintf('%s: no matching %s case in the list, skipped\n', ...
                             obj.get_curve_label(infos(i)), obj.position_label(ref_pos));
+                        for d = diffs
+                            fprintf('    %s\n', d);
+                        end
+                        fprintf('    list entry: %s\n', obj.selection(i));
+                        for c = candidates
+                            fprintf('    %s entry: %s\n', obj.position_label(ref_pos), obj.selection(c));
+                        end
                         continue
                     end
                     ref_idx(i) = r;
@@ -3059,13 +3072,40 @@ classdef timeAvg_UI < handle
             end
         end
 
-        % Everything about a listed case except its position: cases with
-        % the same key share a reference in the case-vs-case shift plot
-        function key = get_shift_group_key(obj, info)
-            key = info.x_axis_type + "|model=" + obj.get_model(info.type) + ...
-                "|amp=" + string(info.amp) + "|freq=" + string(info.freq) + ...
-                "|HR=" + info.HR + "|RPCA=" + info.RPCA + "|HRPP=" + info.HRPP + ...
-                "|source=" + info.source;
+        % Settings (other than position) in which two listed cases differ,
+        % empty if one can be the other's reference in the case-vs-case
+        % shift plot. Only the setting the series is held at is compared:
+        % amplitude with frequency on the x-axis, frequency with amplitude
+        % on the x-axis (an entry may carry the other one, e.g. when it was
+        % added with the "case" filter).
+        function diffs = get_shift_setting_diffs(obj, a, b)
+            diffs = strings(0);
+            if string(a.x_axis_type) ~= string(b.x_axis_type)
+                diffs(end+1) = "x-axis";
+            end
+            if obj.get_model(a.type) ~= obj.get_model(b.type)
+                diffs(end+1) = "model (" + obj.get_model(a.type) + " vs " + obj.get_model(b.type) + ")";
+            end
+            same = @(x, y) (isnan(x) && isnan(y)) || abs(x - y) < 1e-6;
+            switch string(a.x_axis_type)
+                case "wingbeat frequency"
+                    if ~same(a.amp, b.amp)
+                        diffs(end+1) = "amplitude (" + a.amp + " vs " + b.amp + ")";
+                    end
+                case "wingbeat amplitude"
+                    if ~same(a.freq, b.freq)
+                        diffs(end+1) = "frequency (" + a.freq + " vs " + b.freq + ")";
+                    end
+            end
+            flags = ["HR", "RPCA", "HRPP"];
+            for f = flags
+                if logical(a.(f)) ~= logical(b.(f))
+                    diffs(end+1) = f; %#ok<AGROW>
+                end
+            end
+            if string(a.source) ~= string(b.source)
+                diffs(end+1) = "data set (" + a.source + " vs " + b.source + ")";
+            end
         end
 
         % Convection lag (wingbeats) of a variable's signal at an imaging
