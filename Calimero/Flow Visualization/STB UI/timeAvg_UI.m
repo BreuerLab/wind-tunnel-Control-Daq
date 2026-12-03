@@ -808,7 +808,7 @@ classdef timeAvg_UI < handle
             y_norm_button.Text = "Normalize Y-axis";
             y_norm_button.FontSize = 18;
             y_norm_button.BackgroundColor = obj.COLOR_INACTIVE;
-            y_norm_button.Tooltip = "Normalize the y-axis variables. Shift operation: phase shift in wingbeats when on, in ms when off";
+            y_norm_button.Tooltip = "Forces as coefficients F / (1/2 rho U_inf^2 c^2) and the load cell pitch moment / (1/2 rho U_inf^2 c^3): PIV / BA / TA forces with the STB case's density and measured speed, load cell forces with the load cell's. KE / power wake as coefficients. Shift operation: phase shift in wingbeats when on, in ms when off";
             y_norm_button.ValueChangedFcn = @(src, event) y_norm_change(src, event, plot_panel);
 
             % Put the two selected variables on separate left/right y-axes
@@ -2165,6 +2165,10 @@ classdef timeAvg_UI < handle
             y_labels = strings(1, length(force_vars));
             for i = 1:length(force_vars)
                 y_labels(i) = obj.y_labels(obj.var_names == force_vars(i));
+                % Normalize Y-axis: forces / moments as coefficients
+                if obj.y_norm && obj.is_normalizable_force(force_vars(i))
+                    y_labels(i) = obj.get_coefficient_label(force_vars(i));
+                end
                 % KE wake / power wake are dimensional unless Normalize
                 % Y-axis is on (scale_wake_energy)
                 if ~obj.y_norm && isKey(obj.WAKE_ENERGY_DIM_LABELS, char(force_vars(i)))
@@ -2395,9 +2399,10 @@ classdef timeAvg_UI < handle
                                 obj.get_nominal_speed("");
                         end
                         var = obj.get_load_cell_signal(force_var, type, amp, freq, false);
-                        vals(j) = obj.reduce_signal(var);
+                        y_factor = obj.get_y_norm_factor(force_var, "", type, amp, freq);
+                        vals(j) = obj.reduce_signal(var) / y_factor;
                         if show_repeats
-                            v = obj.get_load_cell_repeat_values(force_var, type, amp, freq);
+                            v = obj.get_load_cell_repeat_values(force_var, type, amp, freq) / y_factor;
                             rep_j = [rep_j, repmat(j, 1, length(v))];
                             rep_v = [rep_v, v];
                         end
@@ -2466,12 +2471,14 @@ classdef timeAvg_UI < handle
                         end
                     elseif (obj.calc_bool && obj.is_piv_force_variable(force_var)) || obj.is_tavg_force_var(force_var) ||...
                             obj.needs_live_ff(force_var, case_files)
-                        [var, err] = get_PIV_force(case_files, name, force_var, avg_type, obj.y_norm, obj.trim_bounds);
+                        % in N; Normalize Y-axis is applied below
+                        % (get_y_norm_factor), after the body subtraction
+                        [var, err] = get_PIV_force(case_files, name, force_var, avg_type, false, obj.trim_bounds);
                         is_live = true;
 
                         if obj.PIV_sub
                             bod_case = obj.get_PIV_sub_case(type, amp);
-                            [bod_var, ~] = get_PIV_force(bod_case, "", force_var, 0, obj.y_norm, obj.trim_bounds);
+                            [bod_var, ~] = get_PIV_force(bod_case, "", force_var, 0, false, obj.trim_bounds);
                             var = var - bod_var;
                         end
                     else
@@ -2517,9 +2524,6 @@ classdef timeAvg_UI < handle
                     % uncertainty only; see get_mean_se)
                     if ~obj.is_load_cell_var(force_var)
                         se = obj.get_mean_se(force_var, case_files, freq, name);
-                        if is_live && obj.y_norm
-                            se = se / obj.get_force_norm_factor(case_files, freq);
-                        end
                         % same units as the plotted wake power (mW / coefficient)
                         se = obj.scale_wake_energy(se, force_var, case_files, freq);
                         if obj.PIV_sub && se > 0
@@ -2527,14 +2531,16 @@ classdef timeAvg_UI < handle
                             % variances add
                             bod_case = obj.get_PIV_sub_case(type, amp);
                             bod_se = obj.get_mean_se(force_var, bod_case, 0, "PIV sub case");
-                            if is_live && obj.y_norm
-                                bod_se = bod_se / obj.get_force_norm_factor(bod_case, 0);
-                            end
                             bod_se = obj.scale_wake_energy(bod_se, force_var, bod_case, 0);
                             se = hypot(se, bod_se);
                         end
                         errs(j) = se;
                     end
+                    % Normalize Y-axis: force / moment coefficient (the
+                    % value and its error bar; 1 for other variables)
+                    y_factor = obj.get_y_norm_factor(force_var, case_files, type, amp, freq);
+                    vals(j) = vals(j) / y_factor;
+                    errs(j) = errs(j) / y_factor;
                     tc_err = toc(t_stage);
                     T.get_case = T.get_case + tc_get_case;
                     T.scalars = T.scalars + tc_scalars;
@@ -2546,7 +2552,7 @@ classdef timeAvg_UI < handle
                             name, toc(t_case), tc_get_case, tc_scalars, tc_value, tc_piv_msg, tc_err);
                     end
                     if show_repeats
-                        v = obj.get_load_cell_repeat_values(force_var, type, amp, freq);
+                        v = obj.get_load_cell_repeat_values(force_var, type, amp, freq) / y_factor;
                         rep_j = [rep_j, repmat(j, 1, length(v))];
                         rep_v = [rep_v, v];
                     end
@@ -3233,7 +3239,7 @@ classdef timeAvg_UI < handle
                     obj.get_stored_var_files(force_var, case_files), name, force_var, 1);
             elseif (obj.calc_bool && obj.is_piv_force_variable(force_var)) || obj.is_tavg_force_var(force_var) ||...
                     obj.needs_live_ff(force_var, case_files)
-                var = get_PIV_force(case_files, name, force_var, 1, obj.y_norm, obj.trim_bounds);
+                var = get_PIV_force(case_files, name, force_var, 1, false, obj.trim_bounds); % shift: units don't matter
             else
                 var_files = obj.get_stored_var_files(force_var, case_files);
                 var = obj.load_stored_var(var_files, force_var);
@@ -4267,7 +4273,7 @@ classdef timeAvg_UI < handle
         %   P'  = 1/2 rho int_S |u'|^2 (-u) dA = power  * U^3 L^2   [W]
         % plotted in mJ/m and mW.
         % Normalized (y_norm on): by 1/2 rho U_inf^n L^2 like the forces
-        % (get_force_norm_factor), U_inf = U_act * U the measured speed:
+        % (get_y_norm_factor), U_inf = U_act * U the measured speed:
         %   C_KE = KE' / (1/2 rho U_inf^2 L^2) = 2 KE_diff / (rho U_act^2)
         %   C_P  = P'  / (1/2 rho U_inf^3 L^2) = 2 power   / (rho U_act^3)
         function var = scale_wake_energy(obj, var, force_var, case_files, freq)
@@ -4312,21 +4318,72 @@ classdef timeAvg_UI < handle
             end
         end
 
-        % Factor get_PIV_force divides by when normalizing (y_norm)
-        function factor = get_force_norm_factor(~, case_files, freq)
-            if freq == 0
-                d = stb_load(case_files, "L");
-                density = 1.225;
-                U_act = 1;
-                if stb_has_var(case_files, "U_act")
-                    u = stb_load(case_files, "U_act"); U_act = u.U_act;
-                end
+        % Variables Normalize Y-axis turns into coefficients: those plotted
+        % in N or N m (PIV, BA, TA and load cell forces, load cell pitch)
+        function tf = is_normalizable_force(obj, force_var)
+            label = obj.y_labels(obj.var_names == string(force_var));
+            tf = ~isempty(label) && startsWith(label(1), ["Lift (N)", "Drag (N)", "Pitch Moment (N m)"]);
+        end
+
+        function label = get_coefficient_label(obj, force_var)
+            y_label = obj.y_labels(obj.var_names == string(force_var));
+            if startsWith(y_label(1), "Lift")
+                label = "Lift Coefficient $C_L$";
+            elseif startsWith(y_label(1), "Drag")
+                label = "Drag Coefficient $C_D$";
             else
-                d = stb_load(case_files, "L", "U_act", "rho_act");
-                density = d.rho_act;
-                U_act = d.U_act;
+                label = "Pitch Moment Coefficient $C_M$";
             end
-            factor = 0.5 * density * d.L^2 * U_act^2;
+        end
+
+        % Normalize Y-axis: what a force (N) or moment (N m) value is
+        % divided by to give its coefficient, 1/2 rho U_inf^2 c^2 (times c
+        % for the moment); 1 for other variables or with Normalize Y-axis
+        % off. Applied after any body subtraction, so a subtracted value
+        % uses the flapping case's conditions.
+        %   STB forces: the density and speed the case was processed with
+        %     (get_processing_density: rho_act for phase averages, rho for
+        %     time averages; U_inf = U_act * U)
+        %   load cell forces: the load cell's own pitot speed and density
+        %     (LC_U, LC_rho), falling back to the STB case's
+        %   c = L from the STB case, 0.07 m if there is none
+        function factor = get_y_norm_factor(obj, force_var, case_files, type, amp, freq)
+            factor = 1;
+            if ~obj.y_norm || ~obj.is_normalizable_force(force_var)
+                return
+            end
+            has_stb = ~(isempty(case_files) || (isstring(case_files) && all(case_files == "")));
+            L = 0.07;
+            density = NaN;
+            U_inf = NaN;
+            if has_stb
+                d = stb_load_centre(case_files, "U", "L");
+                L = d.L;
+                [density, U_act] = obj.get_processing_density(case_files, freq);
+                U_inf = U_act * d.U;
+            end
+            if obj.is_load_cell_var(force_var)
+                U_lc = mean(obj.get_load_cell_signal("LC_U", type, amp, freq, false), "omitnan") * ...
+                    obj.get_nominal_speed(case_files);
+                rho_lc = mean(obj.get_load_cell_signal("LC_rho", type, amp, freq, false), "omitnan");
+                if isfinite(U_lc) && U_lc > 0
+                    U_inf = U_lc;
+                end
+                if isfinite(rho_lc) && rho_lc > 0
+                    density = rho_lc;
+                end
+            end
+            if ~isfinite(density), density = 1.225; end
+            if ~(isfinite(U_inf) && U_inf > 0)
+                disp("Normalize Y-axis: no wind speed for " + type + " " + amp + " deg " + freq + ...
+                    " Hz, " + force_var + " left dimensional")
+                factor = 1;
+                return
+            end
+            factor = 0.5 * density * U_inf^2 * L^2;
+            if startsWith(obj.y_labels(obj.var_names == string(force_var)), "Pitch Moment")
+                factor = factor * L;
+            end
         end
 
         function val = reduce_signal(obj, signal)
