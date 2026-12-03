@@ -216,10 +216,16 @@ properties
     load_cell_dict;
 
 
-    % boolean, normalization/non-dimensionalization on or off
-    norm;
-    % boolean, normalization for x-axis (divided by period)
-    norm_period;
+    % Normalize Y-axis: forces as coefficients F / (1/2 rho U_inf^2 c^2),
+    % moments / (1/2 rho U_inf^2 c^3) (get_y_norm_factor); other
+    % variables unchanged
+    y_norm;
+    % Normalize X-axis: time over the wingbeat period (t/T) when on, time
+    % in seconds (t/T times each case's measured period) when off
+    x_norm;
+    % wingbeat periods (s) of the cases plotted in this update (x_norm
+    % off), for the x-axis limits and the stroke labels
+    plot_periods = [];
     % boolean, move pitch moment from center of transducer to LE
     pitch_shift;
     % boolean, subtraction on or off
@@ -327,8 +333,8 @@ methods
         % obj.force_var_names = ["lift.tot", "lift.vortX", "lift.vortY", "lift_vel", "lift_before_avg.vortX",...
         %             "drag.tot", "drag.vortY", "drag.vortZ", "drag_vel", "drag_before_avg"];
 
-        obj.norm = false;
-        obj.norm_period = true;
+        obj.y_norm = false;
+        obj.x_norm = true;
         obj.PIV_sub = false;
         obj.PIV_sub_case = "ring";
         obj.force_sub = false;
@@ -411,9 +417,9 @@ methods
             option_panel.Scrollable = "on";
         end
 
-        sidebar_grid = uigridlayout(option_panel, [22, 1]);
+        sidebar_grid = uigridlayout(option_panel, [23, 1]);
         sidebar_grid.ColumnWidth = {'1x'};
-        sidebar_grid.RowHeight = {30, 30, 30, 30, 30, 30, 30, 110, 30, 30, 30, 409, 30, 0, 30, 30, 30, 30, 24, 30, 30, 30};
+        sidebar_grid.RowHeight = {30, 30, 30, 30, 30, 30, 30, 110, 30, 30, 30, 409, 30, 0, 30, 30, 30, 30, 30, 24, 30, 30, 30};
         sidebar_grid.Padding = [10 10 10 10];
         sidebar_grid.RowSpacing = 6;
         if isprop(sidebar_grid, "Scrollable")
@@ -853,26 +859,55 @@ methods
             "(also covers x*w_y through the time integral of the per-frame w_y rate)";
         hrpp_err_dropdown.ValueChangedFcn = @(src, event) hrpp_err_change(src, event, plot_panel);
 
+        % Normalize X-axis (t/T vs s) / Normalize Y-axis (coefficients)
+        norm_grid = uigridlayout(sidebar_grid, [1, 2]);
+        norm_grid.Layout.Row = 19;
+        norm_grid.Layout.Column = 1;
+        norm_grid.ColumnWidth = {'1x', '1x'};
+        norm_grid.RowHeight = {'1x'};
+        norm_grid.Padding = [0 0 0 0];
+        norm_grid.ColumnSpacing = 6;
+
+        x_norm_button = uibutton(norm_grid, "state");
+        x_norm_button.Layout.Row = 1;
+        x_norm_button.Layout.Column = 1;
+        x_norm_button.Text = "Normalize X-axis";
+        x_norm_button.FontSize = 12;
+        x_norm_button.Value = obj.x_norm;
+        x_norm_button.BackgroundColor = obj.get_button_color(obj.x_norm);
+        x_norm_button.Tooltip = "On: time over the wingbeat period (t/T). Off: time in seconds, each curve scaled by its case's measured wingbeat period (freq_avg)";
+        x_norm_button.ValueChangedFcn = @(src, event) x_norm_change(src, event, plot_panel);
+
+        y_norm_button = uibutton(norm_grid, "state");
+        y_norm_button.Layout.Row = 1;
+        y_norm_button.Layout.Column = 2;
+        y_norm_button.Text = "Normalize Y-axis";
+        y_norm_button.FontSize = 12;
+        y_norm_button.Value = obj.y_norm;
+        y_norm_button.BackgroundColor = obj.get_button_color(obj.y_norm);
+        y_norm_button.Tooltip = "Forces (PIV, BA, inst, load cell lift / drag) as coefficients F / (1/2 rho U_inf^2 c^2), load cell pitch moment / (1/2 rho U_inf^2 c^3), with each case's rho_act and U_inf = U_act * U. Flow variables are already dimensionless; kinematics and electrical variables are not changed";
+        y_norm_button.ValueChangedFcn = @(src, event) y_norm_change(src, event, plot_panel);
+
         fnl = uilabel(sidebar_grid);
-        fnl.Layout.Row = 19;
+        fnl.Layout.Row = 20;
         fnl.Layout.Column = 1;
         fnl.HorizontalAlignment = "center";
         fnl.Text = "File Name";
 
         ef = uieditfield(sidebar_grid);
-        ef.Layout.Row = 20;
+        ef.Layout.Row = 21;
         ef.Layout.Column = 1;
         ef.Placeholder = "test";
 
         % Button to export data on plot to .mat file
         b10 = uibutton(sidebar_grid);
-        b10.Layout.Row = 21;
+        b10.Layout.Row = 22;
         b10.Layout.Column = 1;
         b10.Text = "Export Data";
         b10.ButtonPushedFcn = @(src, event) exportData(src, event, ef);
 
         b4 = uibutton(sidebar_grid);
-        b4.Layout.Row = 22;
+        b4.Layout.Row = 23;
         b4.Layout.Column = 1;
         b4.Text = "Save Fig";
         b4.FontSize = 18;
@@ -1104,6 +1139,18 @@ methods
 
         function fit_H_change(src, ~, plot_panel)
             obj.lift_fit_H = round(src.Value);
+            obj.update_plot(plot_panel);
+        end
+
+        function x_norm_change(src, ~, plot_panel)
+            obj.x_norm = src.Value;
+            src.BackgroundColor = obj.get_button_color(obj.x_norm);
+            obj.update_plot(plot_panel);
+        end
+
+        function y_norm_change(src, ~, plot_panel)
+            obj.y_norm = src.Value;
+            src.BackgroundColor = obj.get_button_color(obj.y_norm);
             obj.update_plot(plot_panel);
         end
 
@@ -2748,6 +2795,7 @@ methods (Access = private)
             ylabs(2) = "Plot Parameter Values";
         end
         ylabs = obj.get_force_axis_label(ylabs);
+        ylabs = obj.get_y_norm_label(ylabs);
     end
 
     function y_label = get_single_axis_label(obj)
@@ -2762,6 +2810,105 @@ methods (Access = private)
             end
         else
             y_label = obj.active_labels(obj.inds(1));
+        end
+        y_label = obj.get_y_norm_label(y_label);
+    end
+
+    % Normalize Y-axis: force / moment labels as coefficients (the values
+    % are scaled by get_y_norm_factor)
+    function labels = get_y_norm_label(obj, labels)
+        labels = string(labels);
+        if ~obj.y_norm
+            return
+        end
+        labels(ismember(labels, ["Lift (N)", "Lift Force (N)"])) = "Lift Coefficient $C_L$";
+        labels(ismember(labels, ["Drag (N)", "Drag Force (N)"])) = "Drag Coefficient $C_D$";
+        labels(labels == "Force (N)") = "Force Coefficient";
+        labels(labels == "Pitch Moment (N m)") = "Pitch Moment Coefficient $C_M$";
+    end
+
+    % Normalize Y-axis: what a variable's curve is divided by. Forces (PIV
+    % forces, BA forces, "force: inst", load cell lift / drag) by
+    % 1/2 rho U_inf^2 c^2 and the load cell pitch moment by
+    % 1/2 rho U_inf^2 c^3, with the case's density (rho_act, or 1.225 if
+    % not saved), U_inf = U_act * U its measured speed and c = L the
+    % chord. 1 for everything else (flow variables are already
+    % dimensionless; kinematics / electrical stay dimensional) and with
+    % Normalize Y-axis off. Load cell curves use the STB case's values
+    % (same wing, amplitude and frequency).
+    function factor = get_y_norm_factor(obj, index, cur_sel)
+        factor = 1;
+        if ~obj.y_norm
+            return
+        end
+        name = obj.active_names(index);
+        is_force = obj.is_force_index(index) || obj.is_inst_index(index) || ...
+            ismember(name, ["LC_drag", "LC_lift"]);
+        is_moment = name == "LC_pitch";
+        if ~is_force && ~is_moment
+            return
+        end
+        try
+            case_files = obj.get_phase_avg_case(cur_sel);
+            d = stb_load_centre(case_files, "U", "L");
+            density = 1.225;
+            U_act = 1;
+            if stb_has_var(case_files, "rho_act")
+                r = stb_load_centre(case_files, "rho_act");
+                density = mean(double(r.rho_act(:)), "omitnan");
+            end
+            if stb_has_var(case_files, "U_act")
+                u = stb_load_centre(case_files, "U_act");
+                U_act = mean(double(u.U_act(:)), "omitnan");
+            end
+            U_inf = U_act * d.U;
+            factor = 0.5 * density * U_inf^2 * d.L^2;
+            if is_moment
+                factor = factor * d.L;
+            end
+        catch err
+            disp("Normalize Y-axis: no rho / U / L for " + cur_sel + " (" + err.message + "), " + ...
+                name + " left dimensional")
+            factor = 1;
+        end
+    end
+
+    % Normalize X-axis off: wingbeat period (s) of a case, from its
+    % measured wingbeat frequency (get_case_wingbeat_freq); 1 with
+    % Normalize X-axis on (time stays t/T). Recorded in plot_periods for
+    % the axis limits and the stroke labels.
+    function T = get_time_scale(obj, cur_sel)
+        T = 1;
+        if obj.x_norm
+            return
+        end
+        freq = NaN;
+        try
+            freq = obj.get_case_wingbeat_freq(obj.get_phase_avg_case(cur_sel), cur_sel);
+        catch
+            [~, ~, freq] = parse_name(cur_sel);
+        end
+        if ~(isfinite(freq) && freq > 0)
+            disp("No wingbeat frequency for " + cur_sel + ": plotted in t/T")
+            return
+        end
+        T = 1 / freq;
+        obj.plot_periods(end+1) = T;
+    end
+
+    function label = get_time_axis_label(obj)
+        if obj.x_norm
+            label = "Time over Wingbeat Period (t/T)";
+        else
+            label = "Time (s)";
+        end
+    end
+
+    % x-axis limits: one wingbeat, the longest period plotted in seconds
+    function x_max = get_time_axis_max(obj)
+        x_max = 1;
+        if ~obj.x_norm && ~isempty(obj.plot_periods)
+            x_max = max(obj.plot_periods);
         end
     end
 
@@ -2905,6 +3052,7 @@ methods (Access = private)
         % remove data from earlier updates, not this one's
         stb_load_centre("new_pass");
         obj.inst_diag_printed = strings(0);
+        obj.plot_periods = [];
         % phase-averaged reference curves already drawn under "force: inst"
         % curves (one per case; x*w_y's has its mean removed)
         plotted_inst_refs = strings(0);
@@ -3031,6 +3179,10 @@ methods (Access = private)
                 if isempty(var)
                     continue
                 end
+                % Normalize Y-axis: coefficient (1 for other variables)
+                y_factor = obj.get_y_norm_factor(index, cur_sel);
+                var = var / y_factor;
+                var_std = var_std / y_factor;
                 if ~obj.std_band
                     var_std = [];
                 elseif isempty(var_std)
@@ -3095,6 +3247,10 @@ methods (Access = private)
                         if ~isempty(ref), ref = ref - body; end
                     end
                 end
+                % Normalize Y-axis: lift coefficient
+                y_factor = obj.get_y_norm_factor(index, cur_sel);
+                V = V / y_factor;
+                ref = ref / y_factor;
                 ref_label = "phase avg $\omega_x$ \& $\omega_y$";
                 if inst_name == "inst_lift.vortY" && ~isempty(ref)
                     % x*w_y carries no mean: compare the shapes
@@ -3354,6 +3510,13 @@ methods (Access = private)
                 end
             end
 
+            % Normalize Y-axis: force coefficient (1 for other variables).
+            % Forces are in N here (calculated live without normalizing, or
+            % stored), with the PIV Body Sub case already subtracted
+            y_factor = obj.get_y_norm_factor(index, cur_sel);
+            var = var / y_factor;
+            var_std = var_std / y_factor;
+
             % Actual phase of each bin (mean phase of its frames, saved as
             % bin_placement in % of a bin width) for imaging-plane curves;
             % zeros = nominal, evenly spaced bins. Shifted with var below.
@@ -3537,9 +3700,19 @@ methods (Access = private)
             % reversals move with the stroke order shift (time base (1:N)/N)
             t_top = mod(t_top + flip_frac, 1);
             t_bottom = mod(t_bottom + flip_frac, 1);
+            % in seconds: the reversals are phases, scaled by the period
+            % (the mean one if the plotted cases' periods differ)
+            T_stroke = 1;
+            if ~obj.x_norm && ~isempty(obj.plot_periods)
+                T_stroke = mean(obj.plot_periods);
+                if (max(obj.plot_periods) - min(obj.plot_periods)) > 0.01 * T_stroke
+                    disp("Label Stroke: cases with different wingbeat periods, stroke reversals drawn at the mean period (" + ...
+                        round(1000 * T_stroke, 1) + " ms); use Normalize X-axis to line them up")
+                end
+            end
             if ~isempty(t_top)
-                obj.draw_stroke_labels(ax, t_top, t_bottom, dual_plot);
-                obj.draw_stroke_labels(ax_target, t_top, t_bottom, dual_plot);
+                obj.draw_stroke_labels(ax, t_top * T_stroke, t_bottom * T_stroke, dual_plot, T_stroke, obj.get_time_axis_max());
+                obj.draw_stroke_labels(ax_target, t_top * T_stroke, t_bottom * T_stroke, dual_plot, T_stroke, obj.get_time_axis_max());
             end
         end
 
@@ -3691,11 +3864,19 @@ methods (Access = private)
     % Black lines at the stroke reversals, light gray shading over the
     % downstroke, and "upstroke" / "downstroke" text near the top of the
     % plot. All hidden from the legend.
-    function draw_stroke_labels(~, ax, t_top, t_bottom, dual_plot)
+    % period: length of the wingbeat on the x-axis (1 in t/T, T in s;
+    % t_top / t_bottom in the same units); x_max: the x-axis limit
+    function draw_stroke_labels(~, ax, t_top, t_bottom, dual_plot, period, x_max)
+        if nargin < 6
+            period = 1;
+        end
+        if nargin < 7
+            x_max = period;
+        end
         if dual_plot
             yyaxis(ax, 'left')
         end
-        xlim(ax, [0 1])
+        xlim(ax, [0 x_max])
         yl = ylim(ax);
         ylim(ax, yl) % keep limits fixed while adding the shading
 
@@ -3742,7 +3923,7 @@ methods (Access = private)
             h = gobjects(1, 0);
             for m = 1:size(intervals, 1)
                 width = diff(intervals(m,:));
-                if width < 0.06 % too narrow to fit the text
+                if width < 0.06 * period % too narrow to fit the text
                     continue
                 end
                 h(end+1) = text(ax, mean(intervals(m,:)), y_text, label, ...
@@ -3856,7 +4037,7 @@ methods (Access = private)
             if t_start <= t_end
                 intervals = [t_start, t_end];
             else
-                intervals = [t_start, 1; 0, t_end];
+                intervals = [t_start, period; 0, t_end];
             end
         end
     end
@@ -4091,6 +4272,7 @@ methods (Access = private)
     % and the phase-averaged reference over them
     function plot_inst_data(obj, ax, ax_target, time, V, ref, ref_label, index, dual_plot, plot_idx, ...
             cur_sel, color_params, ylabs)
+        time = time * obj.get_time_scale(cur_sel); % s with Normalize X-axis off
         color = obj.get_curve_color(cur_sel, color_params, index);
         % opaque, lightened towards white (savefig drops the alpha of an
         % RGBA line colour, which reset the saved lines to the default
@@ -4115,8 +4297,8 @@ methods (Access = private)
             end
             grid(a, 'on');
             legend(a, Location="best", Interpreter="latex");
-            xlabel(a, "Time over Wingbeat Period (t/T)", Interpreter="latex")
-            xlim(a, [0 1])
+            xlabel(a, obj.get_time_axis_label(), Interpreter="latex")
+            xlim(a, [0 obj.get_time_axis_max()])
             if dual_plot
                 yyaxis(a, 'left');  ylabel(a, ylabs(1), Interpreter="latex");  a.YAxis(1).Color = 'k';
                 yyaxis(a, 'right'); ylabel(a, ylabs(2), Interpreter="latex");  a.YAxis(2).Color = 'k';
@@ -4125,8 +4307,10 @@ methods (Access = private)
             end
             a.FontSize = 18;
         end
-        disp(legend_entry + ": mean " + mean(V, "all", "omitnan") + " N, wingbeat-to-wingbeat SD " + ...
-            mean(std(V, 0, 2, "omitnan"), "omitnan") + " N")
+        unit = " N";
+        if obj.y_norm, unit = ""; end
+        disp(legend_entry + ": mean " + mean(V, "all", "omitnan") + unit + ", wingbeat-to-wingbeat SD " + ...
+            mean(std(V, 0, 2, "omitnan"), "omitnan") + unit)
     end
 
     function plot_data(obj, ax, ax_target, time, var, index, dual_plot, plot_idx, cur_sel, color_params, ylabs, plot_options)
@@ -4139,6 +4323,7 @@ methods (Access = private)
         has_marker = isfield(plot_options, 'marker') && strlength(string(plot_options.marker)) > 0;
         has_y_axis = isfield(plot_options, 'y_axis') && strlength(string(plot_options.y_axis)) > 0;
         has_std = isfield(plot_options, 'std') && numel(plot_options.std) == numel(var);
+        time = time * obj.get_time_scale(cur_sel); % s with Normalize X-axis off
 
         [amp, type, freq] = parse_name(cur_sel);
         % Get color for this case name
@@ -4238,11 +4423,12 @@ methods (Access = private)
             % for hidden figure for saving
             grid(ax_target, 'on');
             legend(ax_target, Location="best", Interpreter="latex");
-            xlabel(ax, "Time over Wingbeat Period (t/T)", Interpreter="latex")
-            xlabel(ax_target, "Time over Wingbeat Period (t/T)", Interpreter="latex")
-            % always one wingbeat (auto limits would round up to 1.2)
-            xlim(ax, [0 1])
-            xlim(ax_target, [0 1])
+            xlabel(ax, obj.get_time_axis_label(), Interpreter="latex")
+            xlabel(ax_target, obj.get_time_axis_label(), Interpreter="latex")
+            % always one wingbeat (auto limits would round up to 1.2); the
+            % longest period plotted in seconds
+            xlim(ax, [0 obj.get_time_axis_max()])
+            xlim(ax_target, [0 obj.get_time_axis_max()])
 
             % if ~isempty(obj.inds)
             %     if length(obj.inds) > 1
