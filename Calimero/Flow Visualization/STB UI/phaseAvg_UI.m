@@ -885,7 +885,7 @@ methods
         y_norm_button.FontSize = 12;
         y_norm_button.Value = obj.y_norm;
         y_norm_button.BackgroundColor = obj.get_button_color(obj.y_norm);
-        y_norm_button.Tooltip = "Forces (PIV, BA, inst, load cell lift / drag) as coefficients F / (1/2 rho U_inf^2 S), load cell pitch moment / (1/2 rho U_inf^2 S c), S the wing area (calimero_wing_area), c the chord, with each case's rho_act and U_inf = U_act * U. Flow variables are already dimensionless; kinematics and electrical variables are not changed";
+        y_norm_button.Tooltip = "Forces (PIV, BA, inst, load cell lift / drag) as coefficients F / (1/2 rho U_inf^2 S), load cell pitch moment / (1/2 rho U_inf^2 S c), S the area of both wings (2 x calimero_wing_area = 24,000 mm^2), c the chord, with each case's rho_act and U_inf = U_act * U. Flow variables are already dimensionless; kinematics and electrical variables are not changed";
         y_norm_button.ValueChangedFcn = @(src, event) y_norm_change(src, event, plot_panel);
 
         fnl = uilabel(sidebar_grid);
@@ -2830,7 +2830,7 @@ methods (Access = private)
     % Normalize Y-axis: what a variable's curve is divided by. Forces (PIV
     % forces, BA forces, "force: inst", load cell lift / drag) by
     % 1/2 rho U_inf^2 S and the load cell pitch moment by
-    % 1/2 rho U_inf^2 S c, with S the wing area (calimero_wing_area,
+    % 1/2 rho U_inf^2 S c, with S the area of both wings (2 * calimero_wing_area,
     % Calimero Properties), the case's density (rho_act, or 1.225 if
     % not saved), U_inf = U_act * U its measured speed and c = L the
     % chord. 1 for everything else (flow variables are already
@@ -2863,7 +2863,7 @@ methods (Access = private)
                 U_act = mean(double(u.U_act(:)), "omitnan");
             end
             U_inf = U_act * d.U;
-            factor = 0.5 * density * U_inf^2 * calimero_wing_area();
+            factor = 0.5 * density * U_inf^2 * 2 * calimero_wing_area(); % both wings
             if is_moment
                 factor = factor * d.L;
             end

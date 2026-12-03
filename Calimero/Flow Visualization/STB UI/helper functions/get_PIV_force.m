@@ -346,9 +346,9 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
     if norm_bool
         % force coefficient F / (1/2 rho U_inf^2 S), with the speed and
         % density the force was computed with (U_inf = U_act * U for phase
-        % averages, U for time averages) and S the wing area
-        % (calimero_wing_area). Was divided by U_act^2 (the measured /
+        % averages, U for time averages) and S the area of both wings
+        % (2 * calimero_wing_area; the forces are the whole robot's). Was divided by U_act^2 (the measured /
         % nominal speed ratio, ~1) instead of U_inf^2, and by c^2.
-        var = var / (0.5 * density * speed^2 * calimero_wing_area());
+        var = var / (0.5 * density * speed^2 * 2 * calimero_wing_area());
     end
 end
