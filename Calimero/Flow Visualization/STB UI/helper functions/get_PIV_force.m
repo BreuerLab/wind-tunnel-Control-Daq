@@ -344,11 +344,11 @@ function [var, err, I] = get_PIV_force(file_name, case_name, force_var_name, avg
     end
     
     if norm_bool
-        % force coefficient F / (1/2 rho U_inf^2 c^2), with the speed and
+        % force coefficient F / (1/2 rho U_inf^2 S), with the speed and
         % density the force was computed with (U_inf = U_act * U for phase
-        % averages, U for time averages). Was divided by U_act^2 (the
-        % measured / nominal speed ratio, ~1) instead of U_inf^2.
-        % Reference area c^2 (chord squared), not chord * span.
-        var = var / (0.5 * density * speed^2 * d.L^2);
+        % averages, U for time averages) and S the wing area
+        % (calimero_wing_area). Was divided by U_act^2 (the measured /
+        % nominal speed ratio, ~1) instead of U_inf^2, and by c^2.
+        var = var / (0.5 * density * speed^2 * calimero_wing_area());
     end
 end

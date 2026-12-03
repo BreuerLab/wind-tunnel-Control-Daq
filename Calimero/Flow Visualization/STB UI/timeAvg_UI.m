@@ -808,7 +808,7 @@ classdef timeAvg_UI < handle
             y_norm_button.Text = "Normalize Y-axis";
             y_norm_button.FontSize = 18;
             y_norm_button.BackgroundColor = obj.COLOR_INACTIVE;
-            y_norm_button.Tooltip = "Forces as coefficients F / (1/2 rho U_inf^2 c^2) and the load cell pitch moment / (1/2 rho U_inf^2 c^3): PIV / BA / TA forces with the STB case's density and measured speed, load cell forces with the load cell's. KE / power wake as coefficients. Shift operation: phase shift in wingbeats when on, in ms when off";
+            y_norm_button.Tooltip = "Forces as coefficients F / (1/2 rho U_inf^2 S) and the load cell pitch moment / (1/2 rho U_inf^2 S c), S the wing area (calimero_wing_area), c the chord: PIV / BA / TA forces with the STB case's density and measured speed, load cell forces with the load cell's. KE / power wake as coefficients. Shift operation: phase shift in wingbeats when on, in ms when off";
             y_norm_button.ValueChangedFcn = @(src, event) y_norm_change(src, event, plot_panel);
 
             % Put the two selected variables on separate left/right y-axes
@@ -4337,8 +4337,9 @@ classdef timeAvg_UI < handle
         end
 
         % Normalize Y-axis: what a force (N) or moment (N m) value is
-        % divided by to give its coefficient, 1/2 rho U_inf^2 c^2 (times c
-        % for the moment); 1 for other variables or with Normalize Y-axis
+        % divided by to give its coefficient, 1/2 rho U_inf^2 S with S the
+        % wing area (calimero_wing_area, Calimero Properties), times the
+        % chord c for the moment; 1 for other variables or with Normalize Y-axis
         % off. Applied after any body subtraction, so a subtracted value
         % uses the flapping case's conditions.
         %   STB forces: the density and speed the case was processed with
@@ -4346,7 +4347,7 @@ classdef timeAvg_UI < handle
         %     time averages; U_inf = U_act * U)
         %   load cell forces: the load cell's own pitot speed and density
         %     (LC_U, LC_rho), falling back to the STB case's
-        %   c = L from the STB case, 0.07 m if there is none
+        %   c = L from the STB case, 0.07 m if there is none (moment only)
         function factor = get_y_norm_factor(obj, force_var, case_files, type, amp, freq)
             factor = 1;
             if ~obj.y_norm || ~obj.is_normalizable_force(force_var)
@@ -4380,7 +4381,7 @@ classdef timeAvg_UI < handle
                 factor = 1;
                 return
             end
-            factor = 0.5 * density * U_inf^2 * L^2;
+            factor = 0.5 * density * U_inf^2 * calimero_wing_area();
             if startsWith(obj.y_labels(obj.var_names == string(force_var)), "Pitch Moment")
                 factor = factor * L;
             end
