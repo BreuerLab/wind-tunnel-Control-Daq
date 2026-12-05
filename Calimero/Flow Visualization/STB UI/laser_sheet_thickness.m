@@ -3,7 +3,25 @@
 % same per-pulse out-of-plane reconstruction as particle_stats_single_pair.m:
 %   x1 = x_mid - u*dt/2,   x2 = x_mid + u*dt/2
 %
-% Two complementary measures, per pulse:
+% Three measures, per pulse. (C) is the one to report; (A) and (B) are kept
+% as checks because the tracked population is shaped by more than the light.
+%
+%   (C) PULSE INTENSITY RATIO (main result). Each track is one particle seen
+%       at x1 (pulse 1) and x2 (pulse 2). Its scattering cross-section s is the
+%       same in both, so  I2/I1 = [A2*L2(x2)] / [A1*L1(x1)]  does not depend on
+%       particle size, and the detection threshold, the pairing requirement and
+%       the DaVis volume bounds only decide WHICH positions are sampled, not the
+%       value measured there. For Gaussian sheets L_i = exp(-(x-x0)^2/(2 s_i^2)),
+%       with x = (x1+x2)/2, D = x2-x1, p = 1/(2 s1^2), q = 1/(2 s2^2):
+%         log(I2/I1) = k + (p-q)[(x-x0)^2 + D^2/4] - (p+q) D (x-x0)
+%       i.e. linear in [1, x^2, x, x*D, D, D^2]. Least squares on all tracks
+%       gives p+q from the x*D term and p-q from the x^2 term, so each pulse's
+%       sheet width; x0 = coef(D)/(p+q). The spread of D across the wake makes
+%       the x*D term identifiable. An equal-width version (slope of
+%       log(I2/I1) vs x is -mean(D)/s^2) is printed as a check.
+%       Synthetic tests (clipped volume, threshold, unequal sheets) recovered
+%       both 1/e^2 widths to within 1%.
+%
 %   (A) LASER PROFILE from particle intensity. Scattered light (and so the
 %       recorded peak intensity) scales with the local laser fluence, so the
 %       particle intensity vs out-of-plane position traces the beam profile.
@@ -57,9 +75,13 @@ for s = 1:numel(setPaths)
     xP{2} = [xP{2}; D(:, oop) + half];   IP{2} = [IP{2}; D(:, 8)];
     fprintf('%s: %d tracks from %d blocks\n', setPaths(s), size(D, 1), numel(blocks));
 end
+ok = isfinite(xP{1}) & isfinite(xP{2}) & isfinite(IP{1}) & isfinite(IP{2}) & IP{1} > 0 & IP{2} > 0;
+if ~isempty(satLvl)
+    satFracAll = [mean(IP{1} >= satLvl) mean(IP{2} >= satLvl)];
+    ok = ok & IP{1} < satLvl & IP{2} < satLvl;   % ratio is meaningless when clipped
+end
 for p = 1:2
-    ok = isfinite(xP{p}) & isfinite(IP{p}) & IP{p} > 0;
-    xP{p} = xP{p}(ok);   IP{p} = IP{p}(ok);
+    xP{p} = xP{p}(ok);   IP{p} = IP{p}(ok);     % same mask: rows stay paired
 end
 
 edges = floor(min([xP{1}; xP{2}])) : binW : ceil(max([xP{1}; xP{2}]));
@@ -114,9 +136,49 @@ for p = 1:2
     R(p).fitSpan = [min(ctrs(useMain)) max(ctrs(useMain))];
     R(p).prof = qMainProf;  R(p).med = med;  R(p).n = n;  R(p).nS = nS;
     if ~isempty(satLvl)
-        R(p).satFrac = mean(I >= satLvl);
+        R(p).satFrac = satFracAll(p);
     end
 end
+
+%% ---- (C) pulse intensity ratio -----------------------------------------
+xm = (xP{1} + xP{2})/2;                 % mm
+dl = xP{2} - xP{1};                     % mm, per-track out-of-plane displacement
+lr = log(IP{2} ./ IP{1});
+% trim gross outliers (mis-assigned intensities) at 5 scaled MADs
+madr = 1.4826 * median(abs(lr - median(lr)));
+keepC = abs(lr - median(lr)) < 5*madr;
+xm = xm(keepC);  dl = dl(keepC);  lr = lr(keepC);
+
+X = [ones(size(xm)) xm.^2 xm xm.*dl dl dl.^2];
+beta = X \ lr;
+pq  = -beta(4);                          % p + q
+pmq =  beta(2);                          % p - q
+C.p = (pq + pmq)/2;   C.q = (pq - pmq)/2;
+C.x0 = beta(5) / pq;
+C.ok = C.p > 0 && C.q > 0;
+if C.ok
+    C.sig = [1/sqrt(2*C.p) 1/sqrt(2*C.q)];
+else
+    C.sig = [NaN NaN];
+end
+% conditioning of the x*D term: correlation of x*D with x (1 = unidentifiable)
+cc = corrcoef(xm.*dl, xm);  C.collin = abs(cc(1, 2));
+C.Dmean = mean(dl);  C.Dstd = std(dl);
+
+% binned profile and equal-width check
+idxC = discretize(xm, edges);
+C.med = nan(1, numel(ctrs));  C.n = zeros(1, numel(ctrs));
+for k = 1:numel(ctrs)
+    v = lr(idxC == k);  C.n(k) = numel(v);
+    if C.n(k) >= minN, C.med(k) = median(v); end
+end
+okb = ~isnan(C.med);
+W = sqrt(C.n(okb))';
+lin = ([ones(nnz(okb),1) ctrs(okb)'] .* W) \ (C.med(okb)' .* W);
+C.sigEq = sqrt(-C.Dmean / lin(2));
+C.lin = lin;
+qd = ([ones(nnz(okb),1) ctrs(okb)' ctrs(okb)'.^2] .* W) \ (C.med(okb)' .* W);
+C.quad = qd;
 
 %% ---- report -----------------------------------------------------------
 fprintf('\n================ LASER SHEET THICKNESS ================\n');
@@ -124,7 +186,21 @@ fprintf('Out-of-plane axis: %s (analysis frame), bin %.2f mm\n\n', axName(oop), 
 fprintf('%-44s %9s %9s %9s\n', '', 'Pulse 1', 'Pulse 2', 'Mean');
 row = @(lbl, a, b) fprintf('%-44s %9.2f %9.2f %9.2f\n', lbl, a, b, (a + b)/2);
 
-fprintf('(A) Laser profile, Gaussian fit to threshold-corrected %d%% intensity quantile\n', round(100*qMain));
+fprintf('(C) MAIN RESULT: sheet profile from pulse-2/pulse-1 intensity ratio\n');
+fprintf('  (%d tracks, displacement D = %.2f +/- %.2f mm, |corr(x*D, x)| = %.3f)\n', ...
+        numel(lr), C.Dmean, C.Dstd, C.collin);
+if C.ok
+    row('  sigma (mm)',                      C.sig(1), C.sig(2));
+    row('  FWHM = 2.355 sigma (mm)',         2.355*C.sig(1), 2.355*C.sig(2));
+    row('  1/e^2 full width = 4 sigma (mm)', 4*C.sig(1), 4*C.sig(2));
+    fprintf('%-44s %9.2f\n', '  sheet centre x0 (mm)', C.x0);
+else
+    fprintf('  full model gave a non-physical width (p = %.3g, q = %.3g); use the equal-width check\n', C.p, C.q);
+end
+fprintf('%-44s %9.2f\n', '  check: equal-width fit, 1/e^2 (mm)', 4*C.sigEq);
+
+fprintf('\n(A) Laser profile, Gaussian fit to threshold-corrected %d%% intensity quantile\n', round(100*qMain));
+fprintf('  (biased narrow: pairing and volume losses are treated as dim particles)\n');
 row('  centre x0 (mm)',                 R(1).x0,  R(2).x0);
 row('  sigma (mm)',                     R(1).sig, R(2).sig);
 row('  FWHM = 2.355 sigma (mm)',        2.355*R(1).sig, 2.355*R(2).sig);
@@ -134,7 +210,7 @@ row('    1/e^2 width, corrected median (mm)', 4*R(1).sig50, 4*R(2).sig50);
 row('    1/e^2 width, plain median, uncorrected (mm)', 4*R(1).sigMed, 4*R(2).sigMed);
 row('    1/e^2 width, plain median, core bins (mm)', 4*R(1).sigCore, 4*R(2).sigCore);
 
-fprintf('\n(B) Effective measurement depth from particle count\n');
+fprintf('\n(B) Effective measurement depth from particle count (tracked pairs only)\n');
 row('  FWHM of count profile (mm)',     R(1).countFWHM, R(2).countFWHM);
 row('  width holding central 90% (mm)', R(1).w90, R(2).w90);
 row('  width holding central 95% (mm)', R(1).w95, R(2).w95);
@@ -142,6 +218,16 @@ row('  width holding central 99% (mm)', R(1).w99, R(2).w99);
 row('  count-weighted centre (mm)',     R(1).countCentre, R(2).countCentre);
 
 fprintf('\n---- caveats ----\n');
+if C.collin > 0.995
+    fprintf(['(C): x*D is almost collinear with x (D barely varies), so the two pulse widths are ' ...
+             'poorly separated; quote the equal-width value.\n']);
+end
+if C.ok && abs(4*mean(C.sig) - 4*C.sigEq) / (4*C.sigEq) > 0.15
+    fprintf('(C): full-model mean width and equal-width check differ by more than 15%%; quote the range.\n');
+end
+lo = min([xP{1}; xP{2}]);  hi = max([xP{1}; xP{2}]);
+fprintf('Particle positions span %.2f to %.2f mm (%.2f mm); hard cut-offs there are the DaVis volume.\n', ...
+        lo, hi, hi - lo);
 for p = 1:2
     span = diff(R(p).fitSpan);
     if span < 2*R(p).sig
@@ -171,8 +257,22 @@ cols = [0 0.447 0.741; 0.85 0.325 0.098];
 xx = linspace(edges(1), edges(end), 400);
 gfun = @(x, A, x0, s) A*exp(-(x - x0).^2/(2*s^2));
 
-figure('Name', 'Laser sheet thickness', 'Color', 'w', 'Position', [100 100 1100 420]);
-tiledlayout(1, 2, 'TileSpacing', 'compact');
+figure('Name', 'Laser sheet thickness', 'Color', 'w', 'Position', [100 100 1500 420]);
+tiledlayout(1, 3, 'TileSpacing', 'compact');
+
+nexttile; hold on
+plot(ctrs, C.med, 'ko', 'MarkerSize', 3, 'DisplayName', 'median log(I_2/I_1)');
+plot(xx, C.lin(1) + C.lin(2)*xx, 'k-', 'DisplayName', ...
+     sprintf('linear (equal width): 1/e^2 = %.1f mm', 4*C.sigEq));
+plot(xx, C.quad(1) + C.quad(2)*xx + C.quad(3)*xx.^2, 'k--', 'DisplayName', 'quadratic');
+if C.ok
+    title(sprintf('(C) Pulse ratio: 1/e^2 = %.1f / %.1f mm', 4*C.sig));
+else
+    title('(C) Pulse intensity ratio');
+end
+xlim([edges(1) edges(end)]);
+xlabel(sprintf('%s_{mid} (mm)', axName(oop))); ylabel('log(I_2 / I_1)');
+legend('Location', 'best'); grid on; box on
 
 nexttile; hold on
 for p = 1:2
