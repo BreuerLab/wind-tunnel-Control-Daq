@@ -305,6 +305,7 @@ properties
     mirror_bool;
     filter_bool;
     trim_bool;
+    fov_report_pending = false; % print FOV dimensions on the next plot (set by the Trim button)
     num_cycles;
     % 3D plot x-axis in convective units (x/c = U t / c) instead of t/T
     conv_units_bool;
@@ -2472,6 +2473,7 @@ methods
                 src.BackgroundColor = obj.INACTIVE_COLOR;
             end
 
+            obj.fov_report_pending = true;
             obj.update_plot(plot_panel);
         end
 
@@ -4677,6 +4679,62 @@ methods (Access = private)
         end
     end
 
+    function report_fov_dims(obj, y, z, val, d, extrapolated)
+        % Print the field of view before and after the trim window to the
+        % command window. Runs once after the Trim button is toggled
+        % (fov_report_pending). y, z: untrimmed plane grids (nondimensional,
+        % divided by L, in the UI's coordinates); val: the plotted field
+        % (y x z or y x z x t) for the extent of the valid (non-NaN) data;
+        % d: loaded data struct, used for L (m) if it has it.
+        if ~obj.fov_report_pending, return; end
+        obj.fov_report_pending = false;
+
+        L = [];
+        if isstruct(d) && isfield(d, "L") && ~isempty(d.L), L = d.L; end
+        yv = y(:, 1);  zv = z(1, :);
+
+        if obj.trim_bool, state = "ON"; else, state = "OFF"; end
+        fprintf("\n---- Field of view (Trim %s): %s ----\n", state, obj.get_current_case_id());
+        if isempty(L)
+            fprintf("  (L not in this file: sizes in L only)\n");
+        else
+            fprintf("  L = %.1f mm\n", 1e3*L);
+        end
+        pline = @(lbl, ya, za, ny, nz) fprintf("  %-15s y %6.2f to %6.2f, z %6.2f to %6.2f L  ->  %s, %d x %d points\n", ...
+            lbl, ya(1), ya(2), za(1), za(2), size_str(diff(ya), diff(za)), ny, nz);
+
+        pline("untrimmed grid", [min(yv) max(yv)], [min(zv) max(zv)], numel(yv), numel(zv));
+        good = any(~isnan(val), 3);
+        if any(good, "all")
+            gy = yv(any(good, 2));  gz = zv(any(good, 1));
+            pline("valid data", [min(gy) max(gy)], [min(gz) max(gz)], numel(gy), numel(gz));
+        end
+        iy = yv > obj.trim_y_bounds(1) & yv < obj.trim_y_bounds(2);
+        iz = zv > obj.trim_z_bounds(1) & zv < obj.trim_z_bounds(2);
+        if any(iy) && any(iz)
+            pline("trimmed", [min(yv(iy)) max(yv(iy))], [min(zv(iz)) max(zv(iz))], nnz(iy), nnz(iz));
+        end
+        fprintf("  trim window:    y (%g, %g), z (%g, %g) L\n", obj.trim_y_bounds, obj.trim_z_bounds);
+        if numel(yv) > 1 && numel(zv) > 1
+            fprintf("  grid spacing:   dy = %s, dz = %s\n", len_str(abs(yv(2) - yv(1))), len_str(abs(zv(2) - zv(1))));
+        end
+        if extrapolated
+            fprintf("  (extrapolated data shown: the trim is not applied to it)\n");
+        end
+        if obj.mirror_bool
+            fprintf("  Mirror is on: the plotted width in y is twice the part above y = %g L\n", obj.mirror_center_y);
+        end
+
+        function str = len_str(a)
+            if isempty(L), str = sprintf("%.3f L", a);
+            else, str = sprintf("%.3f L (%.1f mm)", a, 1e3*a*L); end
+        end
+        function str = size_str(wy, wz)
+            if isempty(L), str = sprintf("%.2f x %.2f L", wy, wz);
+            else, str = sprintf("%.0f x %.0f mm (y x z)", 1e3*wy*L, 1e3*wz*L); end
+        end
+    end
+
     function [downstream_types, distance_labels, downstream_type_by_distance] = get_downstream_options_for_source_mode(obj, source_mode)
         if source_mode == obj.OLD_FLAPPER_SOURCE_MODE
             downstream_types = obj.old_flapper_downstream_types;
@@ -5461,6 +5519,7 @@ methods (Access = private)
                 end
             end
 
+            obj.report_fov_dims(y, z, val, d, use_extrapolated_data);
             if obj.trim_bool && ~use_extrapolated_data
                 y_idx = find(y(:,1) > obj.trim_y_bounds(1) & y(:,1) < obj.trim_y_bounds(2));
                 z_idx = find(z(1,:) > obj.trim_z_bounds(1) & z(1,:) < obj.trim_z_bounds(2));
@@ -6340,6 +6399,7 @@ methods (Access = private)
             end
         end
 
+        obj.report_fov_dims(y, z, val, d, false);
         if obj.trim_bool
             y_idx = find(y(:,1) > obj.trim_y_bounds(1) & y(:,1) < obj.trim_y_bounds(2));
             z_idx = find(z(1,:) > obj.trim_z_bounds(1) & z(1,:) < obj.trim_z_bounds(2));
@@ -8141,6 +8201,7 @@ methods (Access = private)
         y = R.y;  z = R.z;
         nb = size(slab, 3);
 
+        obj.report_fov_dims(y, z, slab, R, false);
         if obj.trim_bool
             y_idx = find(y(:,1) > obj.trim_y_bounds(1) & y(:,1) < obj.trim_y_bounds(2));
             z_idx = find(z(1,:) > obj.trim_z_bounds(1) & z(1,:) < obj.trim_z_bounds(2));
