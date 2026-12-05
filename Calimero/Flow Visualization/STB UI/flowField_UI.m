@@ -4702,7 +4702,7 @@ methods (Access = private)
         else
             fprintf("  L = %.1f mm\n", 1e3*L);
         end
-        pline = @(lbl, ya, za, ny, nz) fprintf("  %-15s y %6.2f to %6.2f, z %6.2f to %6.2f L  ->  %s, %d x %d points\n", ...
+        pline = @(lbl, ya, za, ny, nz) fprintf("  %-18s y %6.2f to %6.2f, z %6.2f to %6.2f L  ->  %s, %d x %d points\n", ...
             lbl, ya(1), ya(2), za(1), za(2), size_str(diff(ya), diff(za)), ny, nz);
 
         pline("untrimmed grid", [min(yv) max(yv)], [min(zv) max(zv)], numel(yv), numel(zv));
@@ -4739,15 +4739,15 @@ methods (Access = private)
                 half = max(yk) - min(yk);
                 cut = ym(~keep);
                 if isempty(cut)
-                    fprintf("  mirror (of %s): no rows at or below y = %g L, nothing cut\n", src, obj.mirror_center_y);
+                    fprintf("  mirror cut:        none (no %s rows at or below y = %g L)\n", src, obj.mirror_center_y);
                 else
-                    fprintf("  mirror (of %s): cuts y %.2f to %.2f L (%d rows, %s) at or below the centreline y = %g L\n", ...
-                            src, min(cut), max(cut), numel(cut), len_str(max(cut) - min(cut)), obj.mirror_center_y);
+                    fprintf("  mirror cut:        y %.2f to %.2f L of the %s grid (%d rows, %s), at or below the centreline y = %g L\n", ...
+                            min(cut), max(cut), src, numel(cut), len_str(max(cut) - min(cut)), obj.mirror_center_y);
                 end
-                fprintf("    mirror plane at the first kept row, y = %.3f L (%s above the centreline)\n", ...
+                fprintf("  mirror plane:      first kept row, y = %.3f L (%s above the centreline)\n", ...
                         min(yk), len_str(min(yk) - obj.mirror_center_y));
-                pline("mirrored", [-half half], [min(zm) max(zm)], 2*numel(yk) - 1, numel(zm));
-                fprintf("    (y measured from the mirror plane; the measured half is y >= 0)\n");
+                pline(sprintf("mirror (%s)", src), [-half half], [min(zm) max(zm)], 2*numel(yk) - 1, numel(zm));
+                fprintf("                     (mirrored y is measured from the mirror plane; the measured half is y >= 0)\n");
             else
                 fprintf("  mirror: no rows above y = %g L, nothing to mirror\n", obj.mirror_center_y);
             end
