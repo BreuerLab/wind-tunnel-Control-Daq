@@ -4738,10 +4738,12 @@ methods (Access = private)
                 yk = ym(keep);
                 half = max(yk) - min(yk);
                 cut = ym(~keep);
+                % half kept after the cut, before it is reflected
+                pline("mirror cut", [min(yk) max(yk)], [min(zm) max(zm)], numel(yk), numel(zm));
                 if isempty(cut)
-                    fprintf("  mirror cut:        none (no %s rows at or below y = %g L)\n", src, obj.mirror_center_y);
+                    fprintf("                     (nothing removed: no %s rows at or below y = %g L)\n", src, obj.mirror_center_y);
                 else
-                    fprintf("  mirror cut:        y %.2f to %.2f L of the %s grid (%d rows, %s), at or below the centreline y = %g L\n", ...
+                    fprintf("                     (removed y %.2f to %.2f L of the %s grid, %d rows, %s, at or below y = %g L)\n", ...
                             min(cut), max(cut), src, numel(cut), len_str(max(cut) - min(cut)), obj.mirror_center_y);
                 end
                 fprintf("  mirror plane:      first kept row, y = %.3f L (%s above the centreline)\n", ...
