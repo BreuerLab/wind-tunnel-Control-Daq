@@ -2548,6 +2548,7 @@ methods
                 src.BackgroundColor = obj.INACTIVE_COLOR;
             end
 
+            obj.fov_report_pending = true;
             obj.update_plot(plot_panel);
         end
 
@@ -4680,9 +4681,9 @@ methods (Access = private)
     end
 
     function report_fov_dims(obj, y, z, val, d, extrapolated)
-        % Print the field of view before and after the trim window to the
-        % command window. Runs once after the Trim button is toggled
-        % (fov_report_pending). y, z: untrimmed plane grids (nondimensional,
+        % Print the field of view before and after the trim window and the
+        % mirror to the command window. Runs once after the Trim or Mirror
+        % button is toggled (fov_report_pending). y, z: untrimmed plane grids (nondimensional,
         % divided by L, in the UI's coordinates); val: the plotted field
         % (y x z or y x z x t) for the extent of the valid (non-NaN) data;
         % d: loaded data struct, used for L (m) if it has it.
@@ -4693,8 +4694,9 @@ methods (Access = private)
         if isstruct(d) && isfield(d, "L") && ~isempty(d.L), L = d.L; end
         yv = y(:, 1);  zv = z(1, :);
 
-        if obj.trim_bool, state = "ON"; else, state = "OFF"; end
-        fprintf("\n---- Field of view (Trim %s): %s ----\n", state, obj.get_current_case_id());
+        onoff = ["OFF" "ON"];
+        fprintf("\n---- Field of view (Trim %s, Mirror %s): %s ----\n", ...
+                onoff(obj.trim_bool + 1), onoff(obj.mirror_bool + 1), obj.get_current_case_id());
         if isempty(L)
             fprintf("  (L not in this file: sizes in L only)\n");
         else
@@ -4721,8 +4723,34 @@ methods (Access = private)
         if extrapolated
             fprintf("  (extrapolated data shown: the trim is not applied to it)\n");
         end
-        if obj.mirror_bool
-            fprintf("  Mirror is on: the plotted width in y is twice the part above y = %g L\n", obj.mirror_center_y);
+        % Mirror, as the plots do it: keep rows with y > mirror_center_y
+        % (of the trimmed grid when Trim is on), shift the first kept row to
+        % y = 0 and reflect the rest about it (that row only once). z is
+        % unchanged.
+        if ~extrapolated
+            if obj.trim_bool && any(iy) && any(iz)
+                ym = yv(iy);  zm = zv(iz);  src = "trimmed";
+            else
+                ym = yv;  zm = zv;  src = "untrimmed";
+            end
+            keep = ym > obj.mirror_center_y;
+            if any(keep)
+                yk = ym(keep);
+                half = max(yk) - min(yk);
+                cut = ym(~keep);
+                if isempty(cut)
+                    fprintf("  mirror (of %s): no rows at or below y = %g L, nothing cut\n", src, obj.mirror_center_y);
+                else
+                    fprintf("  mirror (of %s): cuts y %.2f to %.2f L (%d rows, %s) at or below the centreline y = %g L\n", ...
+                            src, min(cut), max(cut), numel(cut), len_str(max(cut) - min(cut)), obj.mirror_center_y);
+                end
+                fprintf("    mirror plane at the first kept row, y = %.3f L (%s above the centreline)\n", ...
+                        min(yk), len_str(min(yk) - obj.mirror_center_y));
+                pline("mirrored", [-half half], [min(zm) max(zm)], 2*numel(yk) - 1, numel(zm));
+                fprintf("    (y measured from the mirror plane; the measured half is y >= 0)\n");
+            else
+                fprintf("  mirror: no rows above y = %g L, nothing to mirror\n", obj.mirror_center_y);
+            end
         end
 
         function str = len_str(a)
