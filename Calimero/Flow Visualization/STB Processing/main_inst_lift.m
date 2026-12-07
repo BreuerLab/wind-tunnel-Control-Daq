@@ -18,8 +18,8 @@ save_filepath_local = "C:\Users\rgissler\Documents\STB Processed Results\";
 
 % Cases: names as in main_processing, or "all" for every binned
 % phase-averaged case in save_filepath_local\phase_avg\ (of this version)
-case_names = "all";
-% case_names = ["x2_wings_20deg_8Hz", "x4_wings_20deg_8Hz"];
+% case_names = "all";
+case_names = ["x3_wings_20deg_6Hz"];
 version = "";            % binning variant (bools.version), "" = default
 
 skip_done = true;        % skip cases whose shared file already has lift_frames

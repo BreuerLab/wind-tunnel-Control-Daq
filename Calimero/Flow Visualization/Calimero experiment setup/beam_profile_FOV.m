@@ -153,8 +153,8 @@ bfl = bfl_vals;
 % [left bottom width height]
 FOV_pos = [-W/2 d + bfl W L];
 Cal_pos = [-W/2 + (W - W_cal)/2 d_cal + bfl W_cal L_cal];
-PIV_w = 300;
-PIV_L = 400;
+PIV_w = 360;
+PIV_L = 410;
 PIV_x = -W/2 + (W - W_cal)/2 + (W_cal - PIV_w)/2;
 PIV_y = d_cal + bfl + (L_cal - PIV_L)/2;
 PIV_pos = [PIV_x PIV_y PIV_w PIV_L];

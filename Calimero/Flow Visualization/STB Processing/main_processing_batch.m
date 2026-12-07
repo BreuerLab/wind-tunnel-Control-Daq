@@ -14,15 +14,14 @@ check_path_duplicates() % warn if a function name is on the path more than once
 
 % Cases to process, using the names in get_PIV_paths.m
 % (call "  get_PIV_paths()  " with no input to list them all)
-% sel_case_names = ["x3_wings_20deg_2Hz", "x3_wings_20deg_4Hz", ...
-%                   "x3_wings_20deg_6Hz", "x3_wings_20deg_8Hz"];
+sel_case_names = ["x1_ring", "x4_ring ", "x5_ring"];
 
 % Alternatively, select cases by filter. Leave a filter empty to accept
 % any value. Uncomment the line below the filters to use them.
-positions = ["x5"];        % "x1"-"x5", "MPS", "UP_one", "UP_two", "" = old 0.9 m cases (no prefix)
+positions = ["x1", "x4", "x5"];        % "x1"-"x5", "MPS", "UP_one", "UP_two", "" = old 0.9 m cases (no prefix)
 amps = [];               % flapping amplitude (deg)
 freqs = [];         % wingbeat frequency (Hz), 0 = gliding
-sel_case_names = select_cases(get_PIV_paths(), positions, amps, freqs);
+% sel_case_names = select_cases(get_PIV_paths(), positions, amps, freqs);
 % All cases found (every listed case and every September\<pos>\<case>
 % folder): set the three filters above to [] or uncomment this line
 % sel_case_names = get_PIV_paths();
@@ -60,7 +59,7 @@ bools.RPCA = false; % RPCA filtering of vector fields
 bools.Q_inst = false; % per-frame Q averaged over each bin, plus its std (Q*_inst_avg, Q*_inst_std), slow
 bools.vort_uavg = false; % vorticity of the averaged velocity (vort*_uavg)
 bools.div_std = true; % frame-to-frame std of the velocity divergence: per bin (div_phase_std), or over all frames for time averages (std_div); quick
-bools.num_workers = 8; % parallel workers for phase bins / time-avg frame chunks (0 = serial); lower if out of memory
+bools.num_workers = 4; % parallel workers for phase bins / time-avg frame chunks (0 = serial); lower if out of memory
 bools.frames_per_chunk = 20; % time averages: frames loaded and processed per call on each worker; lower if out of memory
 bools.compress_save = true; % true = compressed -v7.3 .mat (smaller, slower to save); compress_STB_files for files already saved
 bools.proc_vel = true; % false if just calculating secondary values
@@ -122,7 +121,7 @@ bools.particle = particle_default_opts();
 % reuse_fit = true, skip_processed = false. The binned run (bin_hr with
 % harmonic_reg = true) is then also the one the particle integrals take
 % the per-frame SDs from.
-bools.particle.run  = false;   % true: add the particle processing
+bools.particle.run  = true;   % true: add the particle processing
 bools.particle.only = false;   % true: only the particle processing (binned files must exist)
 bools.particle.reuse_fit = false;  % true: reuse saved particle fits, only redo the integrals
 % bools.particle.run_tag      = "o3";     % tag non-default fit settings in the file names
