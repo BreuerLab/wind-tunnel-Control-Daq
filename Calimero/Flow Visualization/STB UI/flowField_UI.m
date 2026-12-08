@@ -157,6 +157,12 @@ properties (Constant, Access = private)
     % "phase avg: 3D plot": tag on the xz / yz slice planes (see
     % draw_slices_3D)
     SLICE_TAG = "slice_3D";
+    % "phase avg: 3D plot" on the x/c axis: the ticks give the true
+    % distance from the robot (x/c, as on "phase avg: 3D all planes"),
+    % and with the Robot drawn just upstream of the wake the axis is
+    % broken between them (break symbol on the x-axis, tag below; see
+    % update_x_axis_break)
+    AXIS_BREAK_TAG = "x_axis_break_3D";
 end
 
 properties
@@ -411,6 +417,12 @@ properties
     % the all-planes plot, it runs downstream: the fluid that crossed the
     % plane last sits at a, the earliest at b
     stack_window_3D;
+    % "phase avg: 3D plot" true-distance x-axis (update_x_axis_break):
+    % chord (m) of the current plot, and how far (x/c) the Robot was moved
+    % downstream from its true position to sit just upstream of the wake
+    % (NaN: no robot drawn)
+    L_3D;
+    robot_dx_3D = NaN;
     equal_axes_bool; % "=": equal axis scaling on the 3D plot's x/c axis
     robot_bool;
     robot_mid_stroke; % wings held at midstroke (phi = 0) instead of following the wingbeat
@@ -3023,6 +3035,7 @@ methods
 
             obj.apply_3D_aspect(ax); % fill the plot, or equal with "="
             obj.set_stack_xlabel(ax);
+            obj.update_x_axis_break(ax); % true-distance ticks on x/c, automatic on t/T
             obj.draw_stroke_labels_3D(ax); % redraw in the new units
         end
 
@@ -3791,6 +3804,176 @@ methods (Access = private)
             xl(1) = min(xl(1), min(rb.Vertices(:,1)) - obj.ROBOT_GAP_C);
         end
         xlim(ax, xl)
+        obj.update_x_axis_break(ax);
+    end
+
+    % "phase avg: 3D plot", x/c axis: tick labels give the true distance
+    % from the robot (x/c, the same frame as "phase avg: 3D all planes":
+    % the plane at its plane_downstream_dists distance), while the plot
+    % keeps its own x (plane at the window's low end, stack_window_3D(1)).
+    % With the Robot drawn just upstream of the wake (moved downstream by
+    % robot_dx_3D from its true position), the axis is broken halfway
+    % between the robot's tail and the plane: ticks on the robot's side
+    % give its true x, ticks past the break the wake's, and a break
+    % symbol (//) sits on the x-axis there. Back to automatic ticks on t/T
+    % or when the plane's distance is unknown. Kept up to date by
+    % listeners on the limits and the view.
+    function update_x_axis_break(obj, ax)
+        if isempty(ax) || ~isscalar(ax) || ~isvalid(ax)
+            return
+        end
+        delete(findall(ax, 'Tag', obj.AXIS_BREAK_TAG));
+        w = obj.stack_window_3D;
+        dist = obj.get_downstream_dist();
+        if obj.plot_type ~= obj.plot_types(5) || ~obj.conv_units_bool || isempty(w) || ...
+                isnan(dist) || isempty(obj.L_3D)
+            ax.XTickMode = 'auto';
+            ax.XTickLabelMode = 'auto';
+            return
+        end
+        obj.add_x_axis_break_listeners(ax);
+
+        xl = ax.XLim;
+        off_wake = dist / obj.L_3D - w(1);   % true x = plotted x + off_wake (wake side)
+        has_robot = ~isnan(obj.robot_dx_3D) && ~isempty(findall(ax, 'Tag', obj.ROBOT_TAG));
+        x_break = w(1) - obj.ROBOT_GAP_C / 2;
+        if has_robot && xl(2) <= x_break
+            segs = {xl, -obj.robot_dx_3D};                 % robot only
+        elseif has_robot && xl(1) < x_break
+            segs = {[xl(1) x_break], -obj.robot_dx_3D; [x_break xl(2)], off_wake};
+        else
+            segs = {xl, off_wake};                         % wake only
+        end
+        has_break = size(segs, 1) == 2;
+
+        step = obj.nice_tick_step(diff(xl));
+        ticks = [];
+        labels = strings(1, 0);
+        for k = 1:size(segs, 1)
+            r = segs{k, 1};
+            off = segs{k, 2};
+            t_true = (ceil((r(1) + off) / step - 1e-9) : floor((r(2) + off) / step + 1e-9)) * step;
+            t_plot = t_true - off;
+            if has_break % keep the labels clear of the break symbol
+                keep = abs(t_plot - x_break) >= 0.35 * step;
+                t_true = t_true(keep);
+                t_plot = t_plot(keep);
+            end
+            t_true(abs(t_true) < 1e-9 * step) = 0; % no "-0"
+            ticks = [ticks, t_plot]; %#ok<AGROW>
+            labels = [labels, compose("%g", round(t_true, 6))]; %#ok<AGROW>
+        end
+        [ticks, order] = sort(ticks);
+        ax.XTick = ticks;
+        ax.XTickLabel = cellstr(labels(order));
+
+        if has_break
+            obj.draw_x_axis_break(ax, x_break);
+        end
+    end
+
+    % Break symbol on the x-axis at x_break: a gap in the axis line between
+    % two short slanted strokes, on the edge where MATLAB draws the x-axis
+    % in the current view (the lowest on screen, then nearest the camera)
+    function draw_x_axis_break(obj, ax, x_break)
+        if ~isnumeric(ax.XColor)
+            return % no x-axis drawn (Card Style)
+        end
+        xl = ax.XLim; yl = ax.YLim; zl = ax.ZLim;
+        lims = [xl; yl; zl];
+        pba = ax.PlotBoxAspectRatio(:);
+        to_box = @(p) (p(:) - lims(:,1)) ./ (lims(:,2) - lims(:,1)) .* pba;
+        d = to_box(ax.CameraTarget) - to_box(ax.CameraPosition);
+        if norm(d) == 0
+            return
+        end
+        d = d / norm(d);
+        up = ax.CameraUpVector(:) ./ (lims(:,2) - lims(:,1)) .* pba;
+        right = cross(d, up);
+        if norm(right) < eps
+            return
+        end
+        scr_up = cross(right / norm(right), d);
+
+        % the x-axis edge: lowest on screen, then nearest the camera
+        best = [];
+        best_score = [inf -inf];
+        for ye = yl
+            for ze = zl
+                P = to_box([mean(xl), ye, ze]);
+                score = [dot(P, scr_up), -dot(P, d)];
+                if score(1) < best_score(1) - 1e-6 || ...
+                        (abs(score(1) - best_score(1)) <= 1e-6 && score(2) > best_score(2))
+                    best = [ye, ze];
+                    best_score = score;
+                end
+            end
+        end
+        ye = best(1); ze = best(2);
+
+        bg = ax.Color;
+        if ischar(bg) || isstring(bg) % 'none': the colour behind the axes
+            par = ax.Parent;
+            if isprop(par, 'BackgroundColor')
+                bg = par.BackgroundColor;
+            else
+                bg = ancestor(ax, 'figure').Color;
+            end
+        end
+        g = 0.012 * diff(xl);   % half the gap
+        h = 0.5 * g;            % x lean of each stroke
+        ty = 0.025 * diff(yl);  % stroke half-height across the axis (shows in views with y on screen)
+        tz = 0.025 * diff(zl);  % ... and with z on screen
+        props = {'Tag', obj.AXIS_BREAK_TAG, 'HandleVisibility', 'off', 'PickableParts', 'none', ...
+            'Clipping', 'off', 'XLimInclude', 'off', 'YLimInclude', 'off', 'ZLimInclude', 'off'};
+        was_hold = ishold(ax);
+        hold(ax, 'on')
+        plot3(ax, x_break + [-g g], [ye ye], [ze ze], '-', 'Color', bg, ...
+            'LineWidth', 3 * max(ax.LineWidth, 0.5) + 1, props{:});
+        for xc = x_break + [-g g]
+            plot3(ax, xc + [-h h], ye + [-ty ty], ze + [-tz tz], '-', 'Color', ax.XColor, ...
+                'LineWidth', 1.5, props{:});
+        end
+        if ~was_hold
+            hold(ax, 'off')
+        end
+    end
+
+    % redraw the x-axis break and its ticks when the limits or the view
+    % change (once per axes)
+    function add_x_axis_break_listeners(obj, ax)
+        if isappdata(ax, 'x_axis_break_listeners')
+            return
+        end
+        ls = {};
+        for prop = ["XLim", "YLim", "ZLim", "View", "CameraPosition", "CameraUpVector"]
+            try
+                ls{end+1} = addlistener(ax, prop, 'PostSet', ...
+                    @(~, ~) obj.update_x_axis_break(ax)); %#ok<AGROW>
+            catch
+            end
+        end
+        setappdata(ax, 'x_axis_break_listeners', ls);
+    end
+
+    % 1, 2 or 5 x 10^n, about 7 ticks over span
+    function step = nice_tick_step(~, span)
+        raw = span / 7;
+        if ~(raw > 0) || ~isfinite(raw)
+            step = 1;
+            return
+        end
+        p = 10^floor(log10(raw));
+        m = raw / p;
+        if m < 1.5
+            step = p;
+        elseif m < 3.5
+            step = 2 * p;
+        elseif m < 7.5
+            step = 5 * p;
+        else
+            step = 10 * p;
+        end
     end
 
     % "Remove Small" on the 3D plot's isosurface: with remove_small_bool
@@ -6981,6 +7164,7 @@ methods (Access = private)
     % plot has at its lowest x). rx: its x extent, [] if not drawn.
     function rx = draw_robot(obj, ax, L, phase, mode, x_front)
         rx = [];
+        obj.robot_dx_3D = NaN;
         old = findall(ax, 'Tag', obj.ROBOT_TAG);
         if ~obj.robot_bool
             delete(old);
@@ -7008,7 +7192,8 @@ methods (Access = private)
         end
         V = (V + obj.ROBOT_OFFSET_MM) / (1000 * L) + obj.ROBOT_OFFSET_C; % mm -> chords, then the shift in chords
         if mode == "front"
-            V(:,1) = V(:,1) - max(V(:,1)) + x_front - obj.ROBOT_GAP_C;
+            obj.robot_dx_3D = x_front - obj.ROBOT_GAP_C - max(V(:,1)); % plotted x - true x
+            V(:,1) = V(:,1) + obj.robot_dx_3D;
         end
         % per-face colour: wings (parts that flap) black, the rest grey
         nf = arrayfun(@(P) size(P.F, 1), model.parts);
@@ -7082,6 +7267,8 @@ methods (Access = private)
     % scale). shift: the stack's circshift (stack_vortices_3D).
     function update_robot_3D(obj, ax, d, shift, y, z, x_front)
         obj.plane_marks_3D = [];
+        obj.L_3D = d.L;
+        obj.robot_dx_3D = NaN;
         if ~obj.robot_bool || ~obj.conv_units_bool
             delete(findall(ax, 'Tag', obj.ROBOT_TAG));
             delete(findall(ax, 'Tag', obj.MERGED_3D_MARKER_TAG));
