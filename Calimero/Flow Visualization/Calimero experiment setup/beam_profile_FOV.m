@@ -24,6 +24,12 @@ color_lim = 0.25;
 % false -> same orientation as plots 1, 2 and 4 (section viewed from the
 %          opposite side)
 flip_PIV_plot = false;
+
+% Export the 3rd plot (Field of View in PIV Plot) as an SVG with a
+% transparent background and no title, axes, ticks or labels: only the
+% shapes on the plot. Saved next to this script.
+export_PIV_svg = false;
+PIV_svg_name = "FOV_in_PIV_plot.svg";
 I0 = 1; % normalized units
 % bw = 3.427; % mm, reported as 1/4 inch (6.35 mm) but effective diameter 86.5% listed in test at 3.4 mm
 % bw = 3.875; % commented out on 09/08/2026
@@ -277,6 +283,30 @@ if flip_PIV_plot
 else
     set(gca, 'XDir', 'normal');
     title({'Light Intensity in Wind Tunnel', '(unflipped: same view as other plots)'})
+end
+
+if export_PIV_svg
+    % Copy the axes into a hidden figure so the on-screen plot keeps its
+    % title and labels
+    ax_src = gca;
+    fig_svg = figure('Visible', 'off', 'Color', 'none', 'InvertHardcopy', 'off', ...
+                     'Units', ax_src.Parent.Units, 'Position', ax_src.Parent.Position);
+    ax_svg = copyobj(ax_src, fig_svg);
+    title(ax_svg, '')
+    axis(ax_svg, 'off')                 % no axes, ticks or labels
+    ax_svg.Color = 'none';              % transparent plot area
+    ax_svg.Units = 'normalized';
+    ax_svg.Position = [0 0 1 1];        % fill the figure, no margins
+
+    svg_file = fullfile(fileparts(mfilename('fullpath')), PIV_svg_name);
+    try
+        exportgraphics(ax_svg, svg_file, 'ContentType', 'vector', ...
+                       'BackgroundColor', 'none')
+    catch % exportgraphics can't write SVG before R2025a
+        print(fig_svg, svg_file, '-dsvg', '-vector')
+    end
+    close(fig_svg)
+    disp("Saved " + svg_file)
 end
 
 % ----------------------------------------------------------------------
