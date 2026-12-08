@@ -4432,6 +4432,36 @@ methods (Access = private)
             " (" + dist + " m downstream)")
     end
 
+    % Print to the command window the share of the displayed field of view
+    % (after trim / mirror) whose plotted uncertainty is at or below 1, 2,
+    % 3 and 4 % of U. unc: plotted uncertainty field (fraction of U), same
+    % size as y / z. Area from each grid point's cell (dy x dz), so it
+    % holds on a non-uniform grid; points with no data (NaN) count in the
+    % field of view but never as below a threshold.
+    function report_unc_area(obj, y, z, unc)
+        if isempty(unc) || ~isequal(size(unc), size(y))
+            return
+        end
+        % cell size of each point: half the distance to its neighbours
+        cell_w = @(v) abs(gradient(v(:)'));
+        yv = y(:, 1);  zv = z(1, :);
+        if numel(yv) > 1, dy = cell_w(yv)'; else, dy = 1; end
+        if numel(zv) > 1, dz = cell_w(zv);  else, dz = 1; end
+        cell_area = dy .* dz;          % ny x nz
+        fov_area = sum(cell_area, "all");
+        valid = ~isnan(unc);
+
+        fprintf("\n---- Uncertainty area, %s (time avg of phase avg): %s ----\n", ...
+            obj.variable_name, obj.get_current_case_id());
+        fprintf("  displayed field of view: %.3f L^2 (%d x %d points), %.1f%% has data\n", ...
+            fov_area, size(unc, 1), size(unc, 2), 100 * sum(cell_area(valid)) / fov_area);
+        for thr = [1 2 3 4]
+            below = valid & unc <= thr / 100;
+            fprintf("  %s <= %d%% of U: %5.1f%% of the field of view\n", ...
+                obj.variable_name, thr, 100 * sum(cell_area(below)) / fov_area);
+        end
+    end
+
     % Thin black isolines of the wingbeat-averaged total uncertainty
     % (nondimensional, fraction of U) at unc_contour_levels percent,
     % labelled in %. The colour limits of the plot are kept.
@@ -5792,6 +5822,9 @@ methods (Access = private)
             PIV_plot(y, z, mean_val, params, ax);
             if use_extrapolated_data && ~is_extrap_diff && obj.full_section_bool
                 obj.draw_original_fov_box(ax, d);
+            end
+            if any(obj.variable_name == ["u_unc","v_unc","w_unc","|unc|"])
+                obj.report_unc_area(y, z, mean_val);
             end
             obj.draw_unc_contours(ax, y, z, unc_field);
             obj.draw_std_contours(ax, y, z, std_field);
