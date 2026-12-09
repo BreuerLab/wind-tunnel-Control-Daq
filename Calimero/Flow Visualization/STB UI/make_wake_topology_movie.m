@@ -53,6 +53,11 @@ function out_file = make_wake_topology_movie(data_root, case_label, varargin)
 % the robot can use different colormaps in the same axes; the axes
 % colormap only drives the colorbar.
 %
+% Slide clips: 'mode', "clips" writes one file per slide instead (two
+% one-wingbeat GIF loops head-on, an MP4 of the camera turn and wake build,
+% two GIF loops of the finished wake), all starting at the same wing phase
+% so the cuts line up; see the clips section and the "slide clips" options.
+%
 % Tuning: 'preview', true renders a small, low frame rate version quickly;
 % 'segments', ["build" "reveal"] renders only those segments (the clock,
 % camera and wake still follow the full storyboard, so they splice back).
@@ -70,7 +75,18 @@ function out_file = make_wake_topology_movie(data_root, case_label, varargin)
 %% ------------------------------------------------------------ options
 o = default_options();
 o = parse_options(o, varargin{:});
-if o.preview
+if o.mode == "clips"
+    % whole frames per wingbeat so the GIFs loop exactly; GIF delays are in
+    % 1/100 s, so 25 fps plays at its true speed
+    o.fps = o.clip_fps;
+    o.cycle_s = o.clip_cycle_s;
+    o.captions = false;
+    if o.preview
+        o.resolution = o.preview_resolution;
+        o.gif_resolution = round(o.preview_resolution * 2 / 3);
+        o.upsample = min(o.upsample, 2);
+    end
+elseif o.preview
     o.fps = o.preview_fps;
     o.resolution = o.preview_resolution;
     o.upsample = min(o.upsample, 2);
@@ -350,6 +366,11 @@ end
 if ~isfolder(out_dir)
     mkdir(out_dir);
 end
+cur_cb = "";     % colorbar currently shown (shared with draw_frame)
+wake = [];       % precomputed wake surface (shared with draw_frame)
+
+if o.mode ~= "clips"
+%% ------------------------------------------------------------ movie
 if strlength(string(out_name)) == 0
     out_name = case_label + "_wake_topology";
     if o.preview, out_name = out_name + "_preview"; end
@@ -365,22 +386,19 @@ vw.Quality = o.quality;
 open(vw);
 cleanup = onCleanup(@() safe_close(vw)); % also on an error
 
-%% ------------------------------------------------------------ wake surface
-% computed once, as flowField_UI's ensure_3D_ext / place_3D_ext (Play and
-% the convection / stroke-order shifts): one isosurface over all the wake
-% any frame shows, in xi = -psi * lambda (psi = phase the fluid crossed the
-% plane), so each frame only slides it to x = xi + p * lambda and trims it
-% to the window [0, (p - lo) * lambda]
+% wake surface, computed once, as flowField_UI's ensure_3D_ext /
+% place_3D_ext (Play and the convection / stroke-order shifts): one
+% isosurface over all the wake any frame shows, in xi = -psi * lambda (psi
+% = phase the fluid crossed the plane), so each frame only slides it to
+% x = xi + p * lambda and trims it to the window [0, (p - lo) * lambda]
 psi_span = [p0, wing_phase_at(T_total)];
 tic
 wake = precompute_wake(psi_span, M, lambda, Q_iso, WX, yv, zv, o.iso_val, o.remove_small_pct);
 fprintf("Wake isosurface: %d triangles over %.2f wingbeats (%.1f s)\n", ...
     size(wake.F, 1), diff(psi_span), toc);
 
-%% ------------------------------------------------------------ render
 n_frames = floor(T_total * o.fps);
 render_segs = string(o.segments);
-cur_cb = "";
 fprintf("Rendering %d frames (%.1f s at %d fps)\n", n_frames, T_total, o.fps);
 tic
 written = 0;
@@ -392,149 +410,7 @@ for fi = 0:n_frames - 1
     if ~isempty(render_segs) && ~ismember(seg, render_segs)
         continue
     end
-    p = wing_phase_at(t);
-
-    % ---- plane field and its colour, caption, colorbar
-    [fa, fb, mix] = plane_fields(seg, s);
-    rgb = field_rgb(fld.(fa), p, M);
-    if mix > 0
-        rgb = (1 - mix) * rgb + mix * field_rgb(fld.(fb), p, M);
-    end
-    alpha_plane = 1;
-    switch seg
-        case "build"
-            % see-through while the isosurfaces form behind it
-            ramp = ease(min(s * seg_dur(si) / o.plane_alpha_ramp_s, 1));
-            alpha_plane = 1 - (1 - o.plane_alpha_build) * ramp;
-        case "reveal", alpha_plane = o.plane_alpha_build * (1 - ease(min(s / o.plane_fade_frac, 1)));
-        case "hold",   alpha_plane = 0;
-    end
-    shown = fa;
-    if mix >= 0.5, shown = fb; end
-    valid = double(~isnan(sample_phase(fld.(shown).A, p, M)));
-    % the measured half only, until the reflected half has unfolded
-    show_rows(:) = true;
-    if ismember(seg, ["w", "mirror"])
-        show_rows(1:n_add) = false;
-    end
-    set(h_plane, 'CData', rgb, 'AlphaData', valid .* show_rows * alpha_plane, ...
-        'Visible', onoff(alpha_plane > 0));
-    if seg == "mirror" && n_add > 0
-        th = pi * ease(s);
-        sw = 1;
-        if o.mirror_swing == "upstream", sw = -1; end
-        fade = min(1, s / o.mirror_fade_frac);
-        set(h_unf, 'XData', sw * r_unf * sin(th), 'YData', r_unf * cos(th), ...
-            'CData', rgb(rows_unf, :, :), 'AlphaData', valid(rows_unf, :) * fade, 'Visible', 'on');
-    else
-        set(h_unf, 'Visible', 'off');
-    end
-
-    if ismember(seg, ["reveal", "hold"])
-        cb_key = "iso";
-        set(h_cap, 'String', o.caption_reveal);
-    elseif seg == "build"
-        cb_key = "Q";
-        set(h_cap, 'String', o.caption_build);
-    elseif seg == "mirror"
-        cb_key = "w";
-        set(h_cap, 'String', o.caption_mirror);
-    else
-        cb_key = shown;
-        cap = fld.(shown).caption;
-        if seg == "w_to_wx" && shown == "w" && o.mirror
-            cap = o.caption_mirror; % straight from the mirror title to omega_x's
-        end
-        set(h_cap, 'String', cap);
-    end
-    % the frozen-flow title is held a little longer than the build itself:
-    % from caption_build_lead s before it (end of the camera move) to
-    % caption_build_lag s after it (start of the reveal)
-    if t >= t_build - o.caption_build_lead && t < t_build_end + o.caption_build_lag
-        set(h_cap, 'String', o.caption_build);
-    end
-    if cb_key ~= cur_cb
-        if cb_key == "iso"
-            ax.Colormap = cm.iso;  clim(ax, o.clim_wx);  cb.Label.String = o.cb_label_wx;
-        else
-            ax.Colormap = fld.(cb_key).cmap;  clim(ax, fld.(cb_key).clim);
-            cb.Label.String = fld.(cb_key).label;
-        end
-        cur_cb = cb_key;
-    end
-
-    % ---- plane outline
-    h_box.Visible = onoff(ismember(seg, ["reveal", "hold"]));
-
-    % ---- wake
-    if ismember(seg, ["build", "reveal", "hold"])
-        lo = max(p0, p - o.build_cycles);
-        [Fw, Vw, Cw, Nw] = place_wake(wake, p, lo, lambda);
-        c_mix = 0;
-        switch seg
-            case "reveal", c_mix = ease(s);
-            case "hold",   c_mix = 1;
-        end
-        rgb_iso = repmat(o.iso_grey, size(Vw, 1), 1);
-        if c_mix > 0 && ~isempty(Vw)
-            rgb_iso = (1 - c_mix) * rgb_iso + c_mix * values_to_rgb(Cw, cm.iso, o.clim_wx);
-        end
-        set(h_iso, 'Vertices', Vw, 'Faces', Fw, 'FaceVertexCData', rgb_iso, 'VertexNormals', Nw);
-        % lit while grey; the lighting goes as the omega_x colours come in
-        % (all ambient = the colours as they are, then lighting off, as
-        % the GUI's unlit 3D plot)
-        if c_mix >= 1
-            h_iso.FaceLighting = 'none';
-        else
-            set(h_iso, 'FaceLighting', 'gouraud', ...
-                'AmbientStrength', o.iso_light(1) + (1 - o.iso_light(1)) * c_mix, ...
-                'DiffuseStrength', o.iso_light(2) * (1 - c_mix), ...
-                'SpecularStrength', o.iso_light(3) * (1 - c_mix));
-        end
-    else
-        set(h_iso, 'Faces', zeros(0, 3), 'Vertices', zeros(0, 3), 'FaceVertexCData', zeros(0, 3));
-    end
-
-    % ---- robot: wings at the phase the fluid at the plane was shed
-    if ~isempty(h_robot)
-        h_robot.Vertices = robot.vertices(p - delay);
-        a = 1;
-        if ismember(seg, ["w", "mirror", "w_to_wx", "wx", "wx_to_Q", "Q"])
-            a = o.robot_alpha_head_on;
-        elseif seg == "rotate"
-            a = o.robot_alpha_head_on + (1 - o.robot_alpha_head_on) * ease(s);
-        end
-        h_robot.FaceAlpha = a;
-    end
-
-    % ---- caption position: above the plane head-on, moving down to just
-    % above the wake as the camera turns
-    switch seg
-        case "rotate"
-            h_cap.Position = o.caption_pos_head_on + ...
-                (o.caption_pos_iso - o.caption_pos_head_on) * ease(s);
-        case {"build", "reveal", "hold"}
-            h_cap.Position = o.caption_pos_iso;
-        otherwise
-            h_cap.Position = o.caption_pos_head_on;
-    end
-
-    % ---- camera
-    switch seg
-        case "rotate"
-            set_camera(ax, lerp_camera(cam_head, cam_iso, ease(s)));
-        case {"build", "reveal"}
-            set_camera(ax, cam_iso);
-        case "hold"
-            c = cam_iso;
-            c.az = c.az + o.hold_orbit_deg * ease(s);
-            set_camera(ax, c);
-        otherwise
-            set_camera(ax, cam_head);
-    end
-
-    % ---- frame
-    drawnow
+    draw_frame(seg, s, wing_phase_at(t), seg_dur(si), t);
     img = grab_frame(fig, o.resolution, o.crop);
     writeVideo(vw, img);
     if o.save_png
@@ -547,11 +423,263 @@ for fi = 0:n_frames - 1
 end
 safe_close(vw);
 fprintf("Wrote %s (%d frames, %.0f s)\n", out_file, written, toc);
+
+else
+%% ------------------------------------------------------------ clips
+% One file per slide, all mirrored, without titles, same crop and camera:
+%   1_wx_loop.gif        head-on, omega_x plane, one wingbeat, loops
+%   2_Q_loop.gif         head-on, Q plane, one wingbeat, loops
+%   3_rotate_build.mp4   camera turn ("rotate"), one wingbeat of grey Q
+%                        isosurfaces built behind the plane as it fades to
+%                        plane_alpha_build ("build"), then the plane fades
+%                        to its green outline ("box_fade"); plays once
+%   4_advect_loop.gif    grey isosurfaces advecting behind the green box,
+%                        no plane, no colorbar, loops
+%   5_colored_loop.gif   isosurfaces colored by omega_x (unlit), loops
+% Every loop starts at the same wing phase pL, and clip 3 starts at pL
+% too. The fade at the end of clip 3 is as long as it takes to reach a
+% whole number of wingbeats (at least clip_min_fade_s), so its last frame
+% is the frame just before clip 4's first.
+F1 = round(o.cycle_s * o.fps);                 % frames per wingbeat
+if abs(F1 - o.cycle_s * o.fps) > 1e-6
+    error("make_wake_topology_movie:clips", ...
+        "clip_cycle_s * clip_fps must be a whole number of frames (now %g)", o.cycle_s * o.fps);
+end
+nR = round(o.seg.rotate * o.fps);              % camera turn, as the movie
+nB = o.build_cycles * F1;                      % build
+n_wb = ceil((nR + nB + round(o.clip_min_fade_s * o.fps)) / F1);
+nD = n_wb * F1 - nR - nB;                      % fade of the plane to the box
+pL = p0 - nR / F1;                             % wing phase at every clip's start
+
+if strlength(string(out_name)) == 0
+    out_name = case_label + "_clips";
+    if o.preview, out_name = out_name + "_preview"; end
+end
+out_file = fullfile(out_dir, out_name);
+if ~isfolder(out_file)
+    mkdir(out_file);
+end
+
+psi_span = [p0, pL + n_wb + 1];
+tic
+wake = precompute_wake(psi_span, M, lambda, Q_iso, WX, yv, zv, o.iso_val, o.remove_small_pct);
+fprintf("Wake isosurface: %d triangles over %.2f wingbeats (%.1f s)\n", ...
+    size(wake.F, 1), diff(psi_span), toc);
+fprintf("Clips: %d frames per wingbeat at %g fps; clip 3 = %.2f s turn + %.2f s build + %.2f s fade (%d wingbeats)\n", ...
+    F1, o.fps, nR / o.fps, nB / o.fps, nD / o.fps, n_wb);
+
+clip_list = string(o.clips);
+for ci = 1:numel(clip_list)
+    tic
+    switch clip_list(ci)
+        case "wx"
+            file = fullfile(out_file, "1_wx_loop.gif");
+            frames = render_loop("wx", pL);
+            write_gif(frames, file, o.fps, o.gif_dither);
+        case "Q"
+            file = fullfile(out_file, "2_Q_loop.gif");
+            frames = render_loop("Q", pL);
+            write_gif(frames, file, o.fps, o.gif_dither);
+        case "build"
+            file = fullfile(out_file, "3_rotate_build.mp4");
+            vw = VideoWriter(file, 'MPEG-4');
+            vw.FrameRate = o.fps;
+            vw.Quality = o.quality;
+            open(vw);
+            cleanup = onCleanup(@() safe_close(vw));
+            for k = 0:n_wb * F1 - 1
+                pk = pL + k / F1;
+                if k < nR
+                    draw_frame("rotate", k / nR, pk, nR / o.fps, NaN);
+                elseif k < nR + nB
+                    draw_frame("build", (k - nR) / nB, pk, nB / o.fps, NaN);
+                else  % last frame: plane gone, as clip 4 starts
+                    draw_frame("box_fade", (k - nR - nB + 1) / nD, pk, nD / o.fps, NaN);
+                end
+                writeVideo(vw, grab_frame(fig, o.resolution, o.crop));
+            end
+            safe_close(vw);
+        case "advect"
+            file = fullfile(out_file, "4_advect_loop.gif");
+            frames = render_loop("advect", pL + n_wb);
+            write_gif(frames, file, o.fps, o.gif_dither);
+        case "colored"
+            file = fullfile(out_file, "5_colored_loop.gif");
+            frames = render_loop("hold", pL + n_wb);
+            write_gif(frames, file, o.fps, o.gif_dither);
+        otherwise
+            error("make_wake_topology_movie:clips", "Unknown clip '%s' (wx, Q, build, advect, colored)", clip_list(ci));
+    end
+    fprintf("Wrote %s (%.0f s)\n", file, toc);
+end
+end
+
 if ~o.keep_figure
     close(fig);
 end
 
 %% ------------------------------------------------------------ nested helpers
+    % one wingbeat of one look, starting at wing phase p_start, as images
+    % at gif_resolution (frame k at p_start + k / F1, so frame F1 would be
+    % frame 0 again)
+    function frames = render_loop(seg, p_start)
+        n = round(o.cycle_s * o.fps);
+        frames = cell(1, n);
+        for kk = 0:n - 1
+            draw_frame(seg, 0, p_start + kk / n, o.cycle_s, NaN);
+            frames{kk + 1} = grab_frame(fig, o.gif_resolution, o.crop);
+        end
+    end
+
+    % draws everything for one frame: look seg at fraction s through it,
+    % plane phase p, the look lasting seg_len s, movie time t (NaN in clips)
+    function draw_frame(seg, s, p, seg_len, t)
+        % ---- plane field and its colour, caption, colorbar
+        [fa, fb, mix] = plane_fields(seg, s);
+        rgb = field_rgb(fld.(fa), p, M);
+        if mix > 0
+            rgb = (1 - mix) * rgb + mix * field_rgb(fld.(fb), p, M);
+        end
+        alpha_plane = 1;
+        switch seg
+            case "build"
+                % see-through while the isosurfaces form behind it
+                ramp = ease(min(s * seg_len / o.plane_alpha_ramp_s, 1));
+                alpha_plane = 1 - (1 - o.plane_alpha_build) * ramp;
+            case "reveal",   alpha_plane = o.plane_alpha_build * (1 - ease(min(s / o.plane_fade_frac, 1)));
+            case "box_fade", alpha_plane = o.plane_alpha_build * (1 - ease(s));
+            case {"hold", "advect"}, alpha_plane = 0;
+        end
+        shown = fa;
+        if mix >= 0.5, shown = fb; end
+        valid = double(~isnan(sample_phase(fld.(shown).A, p, M)));
+        % the measured half only, until the reflected half has unfolded
+        show_rows(:) = true;
+        if ismember(seg, ["w", "mirror"])
+            show_rows(1:n_add) = false;
+        end
+        set(h_plane, 'CData', rgb, 'AlphaData', valid .* show_rows * alpha_plane, ...
+            'Visible', onoff(alpha_plane > 0));
+        if seg == "mirror" && n_add > 0
+            th = pi * ease(s);
+            sw = 1;
+            if o.mirror_swing == "upstream", sw = -1; end
+            fade = min(1, s / o.mirror_fade_frac);
+            set(h_unf, 'XData', sw * r_unf * sin(th), 'YData', r_unf * cos(th), ...
+                'CData', rgb(rows_unf, :, :), 'AlphaData', valid(rows_unf, :) * fade, 'Visible', 'on');
+        else
+            set(h_unf, 'Visible', 'off');
+        end
+
+        if ismember(seg, ["reveal", "hold"])
+            cb_key = "iso";
+            set(h_cap, 'String', o.caption_reveal);
+        elseif ismember(seg, ["build", "box_fade"])
+            cb_key = "Q";
+            set(h_cap, 'String', o.caption_build);
+        elseif seg == "advect"
+            cb_key = "none";   % nothing colored
+            set(h_cap, 'String', o.caption_build);
+        elseif seg == "mirror"
+            cb_key = "w";
+            set(h_cap, 'String', o.caption_mirror);
+        else
+            cb_key = shown;
+            cap = fld.(shown).caption;
+            if seg == "w_to_wx" && shown == "w" && o.mirror
+                cap = o.caption_mirror; % straight from the mirror title to omega_x's
+            end
+            set(h_cap, 'String', cap);
+        end
+        % the frozen-flow title is held a little longer than the build itself:
+        % from caption_build_lead s before it (end of the camera move) to
+        % caption_build_lag s after it (start of the reveal)
+        if t >= t_build - o.caption_build_lead && t < t_build_end + o.caption_build_lag
+            set(h_cap, 'String', o.caption_build);
+        end
+        if cb_key ~= cur_cb
+            if cb_key == "iso"
+                ax.Colormap = cm.iso;  clim(ax, o.clim_wx);  cb.Label.String = o.cb_label_wx;
+            elseif cb_key ~= "none"
+                ax.Colormap = fld.(cb_key).cmap;  clim(ax, fld.(cb_key).clim);
+                cb.Label.String = fld.(cb_key).label;
+            end
+            cb.Visible = onoff(cb_key ~= "none");
+            cur_cb = cb_key;
+        end
+
+        % ---- plane outline
+        h_box.Visible = onoff(ismember(seg, ["reveal", "hold", "box_fade", "advect"]));
+
+        % ---- wake
+        if ismember(seg, ["build", "reveal", "hold", "box_fade", "advect"])
+            lo = max(p0, p - o.build_cycles);
+            [Fw, Vw, Cw, Nw] = place_wake(wake, p, lo, lambda);
+            c_mix = 0;
+            switch seg
+                case "reveal", c_mix = ease(s);
+                case "hold",   c_mix = 1;
+            end
+            rgb_iso = repmat(o.iso_grey, size(Vw, 1), 1);
+            if c_mix > 0 && ~isempty(Vw)
+                rgb_iso = (1 - c_mix) * rgb_iso + c_mix * values_to_rgb(Cw, cm.iso, o.clim_wx);
+            end
+            set(h_iso, 'Vertices', Vw, 'Faces', Fw, 'FaceVertexCData', rgb_iso, 'VertexNormals', Nw);
+            % lit while grey; the lighting goes as the omega_x colours come in
+            % (all ambient = the colours as they are, then lighting off, as
+            % the GUI's unlit 3D plot)
+            if c_mix >= 1
+                h_iso.FaceLighting = 'none';
+            else
+                set(h_iso, 'FaceLighting', 'gouraud', ...
+                    'AmbientStrength', o.iso_light(1) + (1 - o.iso_light(1)) * c_mix, ...
+                    'DiffuseStrength', o.iso_light(2) * (1 - c_mix), ...
+                    'SpecularStrength', o.iso_light(3) * (1 - c_mix));
+            end
+        else
+            set(h_iso, 'Faces', zeros(0, 3), 'Vertices', zeros(0, 3), 'FaceVertexCData', zeros(0, 3));
+        end
+
+        % ---- robot: wings at the phase the fluid at the plane was shed
+        if ~isempty(h_robot)
+            h_robot.Vertices = robot.vertices(p - delay);
+            a = 1;
+            if ismember(seg, ["w", "mirror", "w_to_wx", "wx", "wx_to_Q", "Q"])
+                a = o.robot_alpha_head_on;
+            elseif seg == "rotate"
+                a = o.robot_alpha_head_on + (1 - o.robot_alpha_head_on) * ease(s);
+            end
+            h_robot.FaceAlpha = a;
+        end
+
+        % ---- caption position: above the plane head-on, moving down to just
+        % above the wake as the camera turns
+        switch seg
+            case "rotate"
+                h_cap.Position = o.caption_pos_head_on + ...
+                    (o.caption_pos_iso - o.caption_pos_head_on) * ease(s);
+            case {"build", "reveal", "hold", "box_fade", "advect"}
+                h_cap.Position = o.caption_pos_iso;
+            otherwise
+                h_cap.Position = o.caption_pos_head_on;
+        end
+
+        % ---- camera
+        switch seg
+            case "rotate"
+                set_camera(ax, lerp_camera(cam_head, cam_iso, ease(s)));
+            case {"build", "reveal", "box_fade", "advect"}
+                set_camera(ax, cam_iso);
+            case "hold"
+                cam = cam_iso;
+                cam.az = cam.az + o.hold_orbit_deg * ease(s);
+                set_camera(ax, cam);
+            otherwise
+                set_camera(ax, cam_head);
+        end
+        drawnow
+    end
+
     % plane fields of a segment: A, B and how far it has faded from A to B
     function [fa, fb, mix] = plane_fields(seg, s)
         fb = "";
@@ -658,6 +786,14 @@ o.save_png = false;          % also write every frame as a PNG
 o.visible = 'on';            % 'off' renders without showing the figure
 o.keep_figure = false;
 o.preview = false;
+% --- slide clips ('mode', "clips")
+o.mode = "movie";            % "movie" = the full movie; "clips" = one file per slide (see the clips section)
+o.clips = ["wx", "Q", "build", "advect", "colored"]; % which clips to make
+o.clip_fps = 25;             % GIF delays are in 1/100 s: 25 fps plays at its true speed
+o.clip_cycle_s = 2.4;        % s per wingbeat; clip_fps * clip_cycle_s must be whole (60 frames)
+o.clip_min_fade_s = 1;       % shortest plane-to-box fade at the end of clip 3
+o.gif_resolution = [1280 720];
+o.gif_dither = false;        % dithering shimmers from frame to frame; off gives clean flat colours
 o.preview_fps = 15;
 o.preview_resolution = [960 540];
 end
@@ -962,6 +1098,24 @@ function safe_close(vw)
 try
     close(vw);
 catch
+end
+end
+
+function write_gif(frames, file, fps, dither)
+% frames (cell of RGB images) as a looping GIF with one palette for all
+% frames (a palette per frame makes colours flicker), built from every
+% frame subsampled
+mosaic = cell2mat(cellfun(@(f) f(1:4:end, 1:4:end, :), frames(:), 'UniformOutput', false));
+[~, map] = rgb2ind(mosaic, 256, 'nodither');
+opt = 'nodither';
+if dither, opt = 'dither'; end
+for k = 1:numel(frames)
+    X = rgb2ind(frames{k}, map, opt);
+    if k == 1
+        imwrite(X, map, file, 'gif', 'LoopCount', Inf, 'DelayTime', 1 / fps);
+    else
+        imwrite(X, map, file, 'gif', 'WriteMode', 'append', 'DelayTime', 1 / fps);
+    end
 end
 end
 

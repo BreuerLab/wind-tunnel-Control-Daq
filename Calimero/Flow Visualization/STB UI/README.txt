@@ -38,6 +38,9 @@ the Q isosurfaces are built downstream by frozen flow; finally the plane is
 replaced by its green outline and the isosurfaces are coloured by omega_x.
 Uses the same conventions and default processing as flowField_UI. Example
 call in main_analysis.m.
+	With 'mode', "clips" it instead writes one file per slide (omega_x and
+Q one-wingbeat GIF loops, an MP4 of the camera turn and wake build, GIF loops
+of the grey and omega_x-colored wake), all starting at the same wing phase.
 
 helper functions ->
 	functions called by one of the '..._UI' files.

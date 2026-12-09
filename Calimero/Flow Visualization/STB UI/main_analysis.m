@@ -29,6 +29,11 @@ data_file_path = ["C:\Users\rgissler\Documents\STB Processed Results\", "W:\STB 
 % run on its own; 'preview', true for a quick low-res check)
 make_wake_topology_movie("C:\Users\rgissler\Documents\STB Processed Results\", ...
     "x3_wings_20deg_6Hz_hr",'preview',true)
+% make_wake_topology_movie("C:\Users\rgissler\Documents\STB Processed Results\", ...
+%     "x3_wings_20deg_6Hz_hr")
+% Same, as one clip per slide (GIF loops + an MP4 of the turn and build)
+% make_wake_topology_movie("C:\Users\rgissler\Documents\STB Processed Results\", ...
+%     "x3_wings_20deg_6Hz_hr", 'mode', "clips")
 
 % GUI for plotting instantaneous vector fields before phase averaging
 % b = flowFieldInst_UI(data_file_path);
