@@ -28,7 +28,7 @@ flip_PIV_plot = false;
 % Export the 3rd plot (Field of View in PIV Plot) as an SVG with a
 % transparent background and no title, axes, ticks or labels: only the
 % shapes on the plot. Saved next to this script.
-export_PIV_svg = false;
+export_PIV_svg = true;
 PIV_svg_name = "FOV_in_PIV_plot.svg";
 I0 = 1; % normalized units
 % bw = 3.427; % mm, reported as 1/4 inch (6.35 mm) but effective diameter 86.5% listed in test at 3.4 mm
