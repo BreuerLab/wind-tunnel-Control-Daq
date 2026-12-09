@@ -402,7 +402,11 @@ for fi = 0:n_frames - 1
     end
     alpha_plane = 1;
     switch seg
-        case "reveal", alpha_plane = 1 - ease(min(s / o.plane_fade_frac, 1));
+        case "build"
+            % see-through while the isosurfaces form behind it
+            ramp = ease(min(s * seg_dur(si) / o.plane_alpha_ramp_s, 1));
+            alpha_plane = 1 - (1 - o.plane_alpha_build) * ramp;
+        case "reveal", alpha_plane = o.plane_alpha_build * (1 - ease(min(s / o.plane_fade_frac, 1)));
         case "hold",   alpha_plane = 0;
     end
     shown = fa;
@@ -575,6 +579,8 @@ o.seg = struct('w', 3, 'mirror', 3, 'w_to_wx', 1, 'wx', 3, 'wx_to_Q', 1, 'Q', 3,
 o.build_start = "top";       % robot at the "top" / "bottom" of its stroke when the build starts, or a wing phase (cycles)
 o.reveal_flapping = true;    % keep flapping (wake keeps convecting) after the build; false freezes it
 o.plane_fade_frac = 0.6;
+o.plane_alpha_build = 0.55;  % opacity of the Q plane while the wake builds behind it (1 = opaque)
+o.plane_alpha_ramp_s = 1;    % s at the start of the build over which it fades to that
 o.mirror_fade_frac = 0.15;   % part of "mirror" over which the reflected half fades in
 o.mirror_swing = "downstream"; % the reflected half swings out "downstream" (away from the robot) or "upstream"     % part of "reveal" over which the plane fades out
 o.hold_orbit_deg = 0;        % camera azimuth change over "hold"
