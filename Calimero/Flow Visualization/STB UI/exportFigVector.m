@@ -21,7 +21,9 @@ function outFile = exportFigVector(fig, outFile, opts)
 %     pdf (default)  exportgraphics, vector content. Keeps the transparency
 %                    of shaded bands (FaceAlpha). Opens directly in
 %                    Illustrator; recommended.
-%     svg            print -dsvg -vector. Also keeps transparency.
+%     svg            print -dsvg -vector. Also keeps transparency. Bitmaps
+%                    (colorbars) are rewritten as plain images so
+%                    Illustrator shows them.
 %     eps            exportgraphics, vector content. EPS has no
 %                    transparency, so translucent bands come out opaque or
 %                    are rasterized - avoid for figures with shaded bands.
@@ -94,6 +96,9 @@ function outFile = exportFigVector(fig, outFile, opts)
             c = onCleanup(@() set(fig, 'PaperPositionMode', oldPaper{1}, ...
                                        'InvertHardcopy',    oldPaper{2}));
             print(fig, outFile, '-dsvg', '-vector');
+            % MATLAB stores bitmaps (colorbars, image/imagesc data) as
+            % pattern fills, which Illustrator drops; make them plain images
+            unpatternImages(outFile);
     end
 
     if strcmp(fmt, "eps") && hasTransparency(fig)
@@ -104,6 +109,58 @@ function outFile = exportFigVector(fig, outFile, opts)
 
     fprintf('Saved %s (figure %d x %d, vector %s)\n', ...
         outFile, opts.Size(1), opts.Size(2), upper(fmt));
+end
+
+function unpatternImages(file)
+%UNPATTERNIMAGES Replace image pattern fills in a MATLAB SVG with plain <image>
+%elements. MATLAB's SVG export draws a bitmap (e.g. a colorbar) as a shape
+%filled with a <pattern> that holds an <image>. Browsers show it, but
+%Illustrator ignores image patterns, so the colorbar comes out empty. Each
+%such fill is replaced by the same image placed directly in the shape's
+%group (which keeps the group's transform), and the pattern is removed.
+
+    txt = fileread(file);
+    pats = regexp(txt, ['<pattern id="([^"]+)"([^>]*)>\s*' ...
+                        '<image ([^>]*?)/?>\s*</pattern>'], 'tokens');
+    if isempty(pats), return; end
+
+    for k = 1:numel(pats)
+        id = pats{k}{1};  pa = pats{k}{2};  ia = pats{k}{3};
+        x = attNum(pa, 'x') + attNum(ia, 'x');
+        y = attNum(pa, 'y') + attNum(ia, 'y');
+        w = attStr(ia, 'width');   if isempty(w), w = attStr(pa, 'width');  end
+        h = attStr(ia, 'height');  if isempty(h), h = attStr(pa, 'height'); end
+        href = attStr(ia, 'xlink:href');
+        img = sprintf(['\n<image x="%g" y="%g" width="%s" height="%s" ' ...
+                       'preserveAspectRatio="none" xlink:href="%s"/>'], x, y, w, h, href);
+
+        % Groups filled with this pattern: stop filling the shape and put
+        % the image inside the group instead (splice from the end so the
+        % earlier indices stay valid)
+        idEsc = regexptranslate('escape', id);
+        [s, e, tok] = regexp(txt, ['<g fill="url\(#' idEsc '\)"([^>]*>)'], ...
+                             'start', 'end', 'tokens');
+        for m = numel(s):-1:1
+            txt = [txt(1:s(m)-1) '<g fill="none"' tok{m}{1} img txt(e(m)+1:end)];
+        end
+
+        % Drop the pattern definition itself
+        txt = regexprep(txt, ['<pattern id="' idEsc '".*?</pattern>\s*'], '');
+    end
+
+    fid = fopen(file, 'w', 'n', 'UTF-8');
+    c = onCleanup(@() fclose(fid));
+    fprintf(fid, '%s', txt);
+end
+
+function v = attStr(s, name)
+    t = regexp(s, ['(?:^|\s)' regexptranslate('escape', name) '="([^"]*)"'], 'tokens', 'once');
+    if isempty(t), v = ''; else, v = t{1}; end
+end
+
+function v = attNum(s, name)
+    v = str2double(attStr(s, name));
+    if isnan(v), v = 0; end
 end
 
 function tf = hasTransparency(fig)
