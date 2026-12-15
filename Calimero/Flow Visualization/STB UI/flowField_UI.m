@@ -44,13 +44,16 @@ properties (Constant, Access = private)
     COLOR_VAR2_NONE = "none";
     % second variables offered (vorticity component of each: blend_component)
     COLOR_VAR2_LIST = ["none", "ω_x", "ω_y", "ω_z", "lift (U y ω_x)"];
-    % second colormap anchors, negative -> zero -> positive: purple-green
-    % (distinct from the red-blue of the first variable), and on Card
-    % Style (red-green first variable) blue-gold
-    BLEND_CMAP2_ANCHORS = [0.25 0.00 0.30; 0.60 0.44 0.71; 0.97 0.97 0.97; ...
-                           0.50 0.76 0.47; 0.00 0.27 0.11];
-    BLEND_CARD_CMAP2_ANCHORS = [0.08 0.20 0.52; 0.38 0.55 0.82; 0.93 0.89 0.78; ...
-                                0.92 0.72 0.30; 0.66 0.42 0.02];
+    % ω_y colormap, wherever ω_y is plotted (2D plots, both 3D plots,
+    % and as either colour variable of the 3D plot), anchors negative ->
+    % zero -> positive: purple-green, distinct from the red-blue of the
+    % other variables. On Card Style (red-green for the other variables)
+    % ω_y is blue-gold instead.
+    OMEGA_Y_VAR = "ω_y";
+    OMEGA_Y_CMAP_ANCHORS = [0.25 0.00 0.30; 0.60 0.44 0.71; 0.97 0.97 0.97; ...
+                            0.50 0.76 0.47; 0.00 0.27 0.11];
+    CARD_OMEGA_Y_CMAP_ANCHORS = [0.08 0.20 0.52; 0.38 0.55 0.82; 0.93 0.89 0.78; ...
+                                 0.92 0.72 0.30; 0.66 0.42 0.02];
     BLEND_REST_COLOR = [0.62 0.62 0.62]; % vertices whose vorticity is along neither component
     SECOND_CB_TAG = "second_colorbar_3D";    % the second variable's colorbar
     SECOND_CB_AX_TAG = "second_colorbar_ax_3D"; % hidden axes holding its colormap
@@ -3803,9 +3806,9 @@ methods (Access = private)
         end
 
         % colours symmetric about zero so zero sits on the cream centre
-        S.card_cmap = obj.card_colormap(256);
-        ax.Colormap = S.card_cmap;
         c = max(abs(S.clim));
+        S.card_cmap = obj.card_colormap_for(obj.variable_name, c);
+        ax.Colormap = S.card_cmap;
         if c > 0
             S.card_clim = [-c c];
             ax.CLim = S.card_clim;
@@ -4249,31 +4252,58 @@ methods (Access = private)
         end
     end
 
-    % Colormaps / limits of both variables: the first as its colorbar
-    % (setColorBar, or Card Style's red-green), the second from
-    % BLEND_CMAP2_ANCHORS (Card Style: BLEND_CARD_CMAP2_ANCHORS, symmetric)
-    function B = set_blend_colormaps_3D(obj, ax, B)
+    % Colormaps / limits of both variables. The first: as its colorbar
+    % (setColorBar + apply_var_colormap), or Card Style's. The second: set
+    % up on the hidden axes ax2 that carries its colorbar, the same way a
+    % single variable would be drawn (red-blue from colorbarpzn, or the ω_y
+    % purple-green); on Card Style both symmetric with the card colormaps.
+    function B = set_blend_colormaps_3D(obj, ax, ax2, B)
         clim2 = obj.get_color_limits(B.var2);
+        if clim2(2) <= clim2(1)
+            clim2 = clim2(1) + [-1 1] * max(abs(clim2(1)), 1);
+        end
         if obj.card_style
-            B.cmap1 = obj.card_colormap(256);
             c = max(abs(ax.CLim));
             B.clim1 = [-c c];
+            B.cmap1 = obj.card_colormap_for(obj.variable_name, c);
             c2 = max(abs(clim2));
-            B.clim2 = [-c2 c2];
-            anchors2 = obj.BLEND_CARD_CMAP2_ANCHORS;
+            ax2.Colormap = obj.card_colormap_for(B.var2, c2);
+            ax2.CLim = [-c2 c2];
         else
             B.cmap1 = ax.Colormap;
             B.clim1 = ax.CLim;
-            B.clim2 = clim2;
-            anchors2 = obj.BLEND_CMAP2_ANCHORS;
+            if string(B.var2) == obj.OMEGA_Y_VAR
+                ax2.Colormap = obj.diverging_cmap(obj.OMEGA_Y_CMAP_ANCHORS, clim2, 256);
+                ax2.CLim = clim2;
+            else
+                colorbarpzn(ax2, clim2(1), clim2(2), 'off'); % as setColorBar, without a colorbar
+            end
         end
-        if B.clim1(2) <= B.clim1(1)
-            B.clim1 = B.clim1(1) + [-1 1] * max(abs(B.clim1(1)), 1);
+        B.cmap2 = ax2.Colormap;
+        B.clim2 = ax2.CLim;
+    end
+
+    % Card Style colormap of a variable, for limits [-c c]: ω_y blue-gold,
+    % everything else the card red-green
+    function cmap = card_colormap_for(obj, var_name, c)
+        if string(var_name) == obj.OMEGA_Y_VAR
+            cmap = obj.diverging_cmap(obj.CARD_OMEGA_Y_CMAP_ANCHORS, [-max(c, eps) max(c, eps)], 256);
+        else
+            cmap = obj.card_colormap(256);
         end
-        if B.clim2(2) <= B.clim2(1)
-            B.clim2 = B.clim2(1) + [-1 1] * max(abs(B.clim2(1)), 1);
+    end
+
+    % ω_y in its purple-green colormap: replaces the colormap of an axes
+    % just coloured by PIV_plot / setColorBar (its colorbar follows), over
+    % the colour limits they set. Nothing for other variables.
+    function apply_var_colormap(obj, ax, var_name)
+        if string(var_name) ~= obj.OMEGA_Y_VAR || isempty(ax) || ~isscalar(ax) || ~isvalid(ax)
+            return
         end
-        B.cmap2 = obj.diverging_cmap(anchors2, B.clim2, 256);
+        lims = ax.CLim;
+        if lims(2) > lims(1)
+            ax.Colormap = obj.diverging_cmap(obj.OMEGA_Y_CMAP_ANCHORS, lims, 256);
+        end
     end
 
     % n colours over lims (linear, as a colorbar shows them) from
@@ -4330,16 +4360,34 @@ methods (Access = private)
         end
     end
 
-    % The second variable's colorbar, stacked under the first (top half:
-    % first variable, bottom half: second), or removed when B is empty.
-    % Its colormap lives on a small hidden axes (HandleVisibility off, so
-    % the findobj(..., 'axes') calls elsewhere still find only the plot).
-    function update_second_colorbar(obj, ax, B)
+    % Small hidden axes (HandleVisibility off, so the findobj(..., 'axes')
+    % calls elsewhere still find only the plot) carrying the second
+    % variable's colormap and colorbar; made if missing
+    function ax2 = get_second_cb_axes(obj, ax)
         panel = ax.Parent;
         ax2 = findall(panel, 'Type', 'axes', 'Tag', obj.SECOND_CB_AX_TAG);
+        if ~isempty(ax2)
+            ax2 = ax2(1);
+            return
+        end
+        ax2 = axes(panel, 'Units', 'normalized', 'Position', [0 0 0.001 0.001], ...
+            'Visible', 'off', 'HandleVisibility', 'off', 'HitTest', 'off', ...
+            'PickableParts', 'none', 'Tag', obj.SECOND_CB_AX_TAG);
+        fig = ancestor(ax, 'figure');
+        if ~isempty(fig)
+            fig.CurrentAxes = ax; % gca stays the plot
+        end
+    end
+
+    % The second variable's colorbar (on get_second_cb_axes, colormap
+    % already set by set_blend_colormaps_3D), stacked under the first
+    % (top half: first variable, bottom half: second), or removed with its
+    % axes when B is empty
+    function update_second_colorbar(obj, ax, B)
+        panel = ax.Parent;
         cb1 = findobj(panel, 'Type', 'colorbar'); % the hidden second one isn't found
         if isempty(B) || isempty(cb1)
-            delete(ax2);
+            delete(findall(panel, 'Type', 'axes', 'Tag', obj.SECOND_CB_AX_TAG));
             if ~isempty(cb1) && isappdata(ax, 'second_cb_split')
                 cb1(1).Location = 'eastoutside'; % full height again
                 rmappdata(ax, 'second_cb_split');
@@ -4347,19 +4395,8 @@ methods (Access = private)
             return
         end
         cb1 = cb1(1);
+        ax2 = obj.get_second_cb_axes(ax);
         cb2 = findall(panel, 'Type', 'colorbar', 'Tag', obj.SECOND_CB_TAG);
-        if isempty(ax2)
-            ax2 = axes(panel, 'Units', 'normalized', 'Position', [0 0 0.001 0.001], ...
-                'Visible', 'off', 'HandleVisibility', 'off', 'HitTest', 'off', ...
-                'PickableParts', 'none', 'Tag', obj.SECOND_CB_AX_TAG);
-            fig = ancestor(ax, 'figure');
-            if ~isempty(fig)
-                fig.CurrentAxes = ax; % gca stays the plot
-            end
-            cb2 = [];
-        else
-            ax2 = ax2(1);
-        end
         if isempty(cb2)
             cb2 = colorbar(ax2);
             cb2.Tag = obj.SECOND_CB_TAG;
@@ -4367,8 +4404,6 @@ methods (Access = private)
         else
             cb2 = cb2(1);
         end
-        ax2.Colormap = B.cmap2;
-        ax2.CLim = B.clim2;
         cb2.FontSize = cb1.FontSize;
         ylabel(cb2, obj.label_dict(char(B.var2)), 'Interpreter', 'latex', 'FontSize', 18, 'Rotation', 0);
 
@@ -6395,6 +6430,7 @@ methods (Access = private)
             end
 
             PIV_plot(y, z, mean_val, params, ax);
+            obj.apply_var_colormap(ax, obj.variable_name); % ω_y purple-green
             if use_extrapolated_data && ~is_extrap_diff && obj.full_section_bool
                 obj.draw_original_fov_box(ax, d);
             end
@@ -6426,6 +6462,9 @@ methods (Access = private)
 
         val_tr = val(:,:,obj.frame_ind);
         h = PIV_plot(y, z, val_tr, params, ax);
+        if plot_idx == 2 % phase avg (the std movie keeps its own colormap)
+            obj.apply_var_colormap(ax, obj.variable_name); % ω_y purple-green
+        end
         if use_extrapolated_data && ~is_extrap_diff && obj.full_section_bool && plot_idx == 2
             % drawn once; playing only updates the contour's ZData
             obj.draw_original_fov_box(ax, d);
@@ -6524,6 +6563,7 @@ methods (Access = private)
             obj.stack_window_3D = xlims;
             surface_data = obj.flip_stack_x(surface_data); % downstream to +x (cache stays unflipped)
             setColorBar(ax, params)
+            obj.apply_var_colormap(ax, obj.variable_name); % ω_y purple-green
 
             % Second colour variable: vorticity components and the second
             % variable, trimmed / mirrored / filtered like val (cached:
@@ -6551,7 +6591,7 @@ methods (Access = private)
                 end
             end
             if ~isempty(blend_3D)
-                blend_3D = obj.set_blend_colormaps_3D(ax, blend_3D);
+                blend_3D = obj.set_blend_colormaps_3D(ax, obj.get_second_cb_axes(ax), blend_3D);
                 color_data = obj.blend_colors_3D(obj.geom_3D.surface, color_data, ...
                     y, z, Q, d.cycle_freq, params, blend_3D);
             end
@@ -6764,6 +6804,7 @@ methods (Access = private)
         if isvector(slice), slice = reshape(slice, numel(z_vals), []); end
         [X, Z] = meshgrid(x_vals, z_vals);
         PIV_plot(X, Z, slice, params, ax);
+        obj.apply_var_colormap(ax, obj.variable_name); % ω_y purple-green
         if from_robot
             xlabel(ax, "x/c downstream of the robot", FontSize=16)
         else
@@ -6865,6 +6906,7 @@ methods (Access = private)
         obj.merged_ext.planes = planes;
         obj.merged_ext.N = N;
         setColorBar(ax, params)
+        obj.apply_var_colormap(ax, obj.variable_name); % ω_y purple-green
         obj.set_3D_axis_labels(ax, "$x/c$"); % x/c from the robot; LaTeX, along the axes
         % while playing the full reconstructed length (the surface moves),
         % otherwise cropped to where the isosurface ends
