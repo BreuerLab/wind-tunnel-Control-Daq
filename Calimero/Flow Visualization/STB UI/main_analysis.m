@@ -27,8 +27,8 @@ data_file_path = ["C:\Users\rgissler\Documents\STB Processed Results\", "W:\STB 
 
 % Explainer movie of how the "phase avg: 3D plot" is built (one case,
 % run on its own; 'preview', true for a quick low-res check)
-make_wake_topology_movie("C:\Users\rgissler\Documents\STB Processed Results\", ...
-    "x3_wings_20deg_6Hz_hr",'preview',true)
+% make_wake_topology_movie("C:\Users\rgissler\Documents\STB Processed Results\", ...
+%     "x3_wings_20deg_6Hz_hr",'preview',true)
 % make_wake_topology_movie("C:\Users\rgissler\Documents\STB Processed Results\", ...
 %     "x3_wings_20deg_6Hz_hr")
 % Same, as one clip per slide (GIF loops + an MP4 of the turn and build)
@@ -40,8 +40,8 @@ make_wake_topology_movie("C:\Users\rgissler\Documents\STB Processed Results\", .
 % b.dynamic_plotting();
 
 % GUI for plotting phase averaged quantities
-% c = phaseAvg_UI(data_file_path);
-% c.dynamic_plotting();
+c = phaseAvg_UI(data_file_path);
+c.dynamic_plotting();
 
 % % GUI for plotting time averaged quantities
 % d = timeAvg_UI(data_file_path);
