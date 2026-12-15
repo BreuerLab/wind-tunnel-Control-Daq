@@ -71,7 +71,8 @@ properties
         "u*w (extrap)", "(u-U)*u (extrap)",... % velocity-only forces on the Helmholtz-extrapolated field
         "u*w (extrap fill)", "(u-U)*u (extrap fill)",... % same, measured velocity inside the FOV, extrapolated outside
         "x*w_y (frozen)", "x*w_y (edge, frozen)",... % frozen flow: omega_y, omega_z with d/dx = (1/U) d/dt instead of the slab derivative
-        "Drag - Vorticity (frozen)", "z*w_y (frozen)", "y*w_z (frozen)"];
+        "Drag - Vorticity (frozen)", "z*w_y (frozen)", "y*w_z (frozen)",...
+        "x*w_y (tilt)"]; % omega_y lift from the x vorticity equation: rate int (u*w_y - v*w_x) dA, no frozen flow (get_wake_lift)
     flow_var_types = ["u", "v", "w", "wx", "wy", "wz", "hel", "wx - z", "wx - y", ...
                 "wx - stretch", "wx - y-tilt", "wx - z-tilt", ...
                 "wy - x-tilt", "wy - stretch", "wy - z-tilt", ...
@@ -92,7 +93,8 @@ properties
                     "lift.vortY_edge", "lift.vortX_taper",...
                     "lift_vel_B", "drag_vel_B", "lift_vel_B_fill", "drag_vel_B_fill",...
                     "lift_ff.vortY", "lift_ff.vortY_edge",...
-                    "drag_ff.tot", "drag_ff.vortY", "drag_ff.vortZ"];
+                    "drag_ff.tot", "drag_ff.vortY", "drag_ff.vortZ",...
+                    "lift.vortY_tilt"];
     % forces that are only stored (_integral file, from the Helmholtz
     % extrapolation in processing), never calculated live. Time averages
     % processed after the extrapolation was added for them have these
@@ -123,7 +125,8 @@ properties
         "Lift (N)", "Lift (N)",...
         "Lift (N)", "Drag (N)", "Lift (N)", "Drag (N)",...
         "Lift (N)", "Lift (N)",...
-        "Drag (N)", "Drag (N)", "Drag (N)"];
+        "Drag (N)", "Drag (N)", "Drag (N)",...
+        "Lift (N)"];
     flow_y_labels = ["$\overline{u} \; / \; U$", "$\overline{v} \; / \; U$",...
                     "$\overline{w} \; / \; U$", "\boldmath$\frac{\omega_x c}{U_{\infty}}$",...
                     "\boldmath$\frac{\omega_y c}{U_{\infty}}$", "\boldmath$\frac{\omega_z c}{U_{\infty}}$",...
@@ -191,9 +194,10 @@ properties
     % w_x & w_y: both (inst_lift_wingbeats, lift_vort_fit). Listed under
     % these names in the dropdown; the "inst: " prefix only keeps the
     % internal type names unique.
-    inst_var_types = ["y*w_x", "x*w_y", "w_x & w_y"];
-    inst_var_names = ["inst_lift.vortX", "inst_lift.vortY", "inst_lift.vortXY"];
-    inst_y_labels = ["Lift (N)", "Lift (N)", "Lift (N)"];
+    % x*w_y (tilt): the tilting w_y rate (lift_frames.vortY_tilt_rate) alone
+    inst_var_types = ["y*w_x", "x*w_y", "w_x & w_y", "x*w_y (tilt)"];
+    inst_var_names = ["inst_lift.vortX", "inst_lift.vortY", "inst_lift.vortXY", "inst_lift.vortY_tilt"];
+    inst_y_labels = ["Lift (N)", "Lift (N)", "Lift (N)", "Lift (N)"];
     % harmonics of the lift fits (w_x & w_y phase average and all "force:
     % inst" curves); lowered per wingbeat where its frames can't resolve
     % them (Fit H in the Variables panel)
@@ -3237,11 +3241,13 @@ methods (Access = private)
             % shifts as the phase-averaged PIV curves below.
             if obj.is_inst_index(index)
                 inst_name = obj.active_names(index);
+                % rate-only curves (x*w_y, x*w_y (tilt)) carry no mean
+                is_rate_only = ismember(inst_name, ["inst_lift.vortY", "inst_lift.vortY_tilt"]);
                 [V, inst_time, ref] = obj.get_inst_lift(case_files, cur_sel, inst_name);
                 if isempty(V)
                     continue
                 end
-                if obj.PIV_sub && inst_name ~= "inst_lift.vortY" % no 0 Hz omega_y term
+                if obj.PIV_sub && ~is_rate_only % no 0 Hz omega_y term
                     body = obj.get_body_lift_vortX(type, amp, cur_sel);
                     if ~isempty(body)
                         V = V - body;
@@ -3253,7 +3259,7 @@ methods (Access = private)
                 V = V / y_factor;
                 ref = ref / y_factor;
                 ref_label = "phase avg $\omega_x$ \& $\omega_y$";
-                if inst_name == "inst_lift.vortY" && ~isempty(ref)
+                if is_rate_only && ~isempty(ref)
                     % x*w_y carries no mean: compare the shapes
                     ref = ref - mean(ref, "omitnan");
                     ref_label = ref_label + " (mean removed)";
@@ -3274,7 +3280,7 @@ methods (Access = private)
                 if ~isempty(ref), ref = circshift(ref(:), shift_pts); end
                 V = obj.subtract_signal_mean(V);
                 ref = obj.subtract_signal_mean(ref);
-                ref_key = string(cur_sel) + "|" + string(inst_name == "inst_lift.vortY");
+                ref_key = string(cur_sel) + "|" + string(is_rate_only);
                 if ismember(ref_key, plotted_inst_refs)
                     ref = [];
                 elseif ~isempty(ref)
@@ -3343,7 +3349,11 @@ methods (Access = private)
                         d2 = stb_load(case_files, var_name);
                     end
                     var = eval("d2." + var_name);
-                    if obj.std_band
+                    if obj.std_band && var_name == "lift_before_avg.vortY_tilt"
+                        % time integral of the bin-averaged per-frame rate:
+                        % a per-frame SD has no meaning for it
+                        disp("BA: x*w_y (tilt) is the time integral of the per-frame rate - no SD band")
+                    elseif obj.std_band
                         var_std = obj.get_ba_force_std(case_files, var_name, numel(var), cur_sel);
                         if obj.is_HR_selection(cur_sel)
                             obj.has_hr_residual_std(case_files, cur_sel); % note if it's the older bin SD
@@ -3422,7 +3432,7 @@ methods (Access = private)
             % and the residual SE says nothing. It has no per-frame value
             % either, so its only band is the frame-scatter SE (any
             % method), none if that isn't saved.
-            is_integrated = ismember(var_name, ["lift.vortY", "lift.vortY_edge"]);
+            is_integrated = ismember(var_name, ["lift.vortY", "lift.vortY_edge", "lift.vortY_tilt"]);
             if obj.std_band && isempty(var_std) && obj.is_particle_hr_selection(cur_sel) && ...
                     var_name ~= "lift.vortXY" % no saved band for the fitted curve
                 if obj.hrpp_err_method == "se_frames" || is_integrated
@@ -3463,7 +3473,8 @@ methods (Access = private)
                 [file_path_t, secondary_file_path_t] = obj.get_PIV_sub_file_paths(type, amp);
 
                 if ~ismember(sub_name, ["lift.vortY", "lift.vortY_edge", "lift_ff.vortY", "lift_ff.vortY_edge", ...
-                        "lift_before_avg.vortY", "lift_before_avg.vortY_edge"]) % no 0 Hz omega_y term
+                        "lift_before_avg.vortY", "lift_before_avg.vortY_edge", ...
+                        "lift.vortY_tilt", "lift_before_avg.vortY_tilt"]) % no 0 Hz omega_y term
                 if obj.calc_bool && ~ismember(sub_name, obj.stored_only_force_names) && ~is_ba_var
                     % Compute aerodynamic forces
                     norm_bool = false;
@@ -4162,7 +4173,10 @@ methods (Access = private)
     % plotted phase of the phase-averaged curves: a bin with mean frame
     % phase phi is plotted at phi - bin_offset + 0.5/num_bins. W = [] if
     % the case has no per-frame lift (lift_frames, main_inst_lift).
-    function [W, time, nb] = get_inst_wingbeats(obj, case_files, cur_sel)
+    % rate_name: per-frame rate the derivative fits use, "vortY_rate"
+    % (default) or "vortY_tilt_rate" (x*w_y (tilt))
+    function [W, time, nb] = get_inst_wingbeats(obj, case_files, cur_sel, rate_name)
+        if nargin < 4, rate_name = "vortY_rate"; end
         W = [];  time = [];  nb = [];
         if ~obj.file_has_var(case_files, "lift_frames")
             return
@@ -4191,7 +4205,13 @@ methods (Access = private)
         n = obj.INST_EVAL_POINTS;
         time = (1:n) / n;
         tau = mod(double(d.norm_frame_pos(:)') - off + 0.5 / nb, 1);
-        W = inst_lift_wingbeats(lf.vortX, lf.vortY_rate, tau, freq, obj.lift_fit_H, time, image);
+        if ~isfield(lf, rate_name)
+            disp("No lift_frames." + rate_name + " for " + cur_sel + ...
+                " - rerun main_inst_lift for this case")
+            W = [];
+            return
+        end
+        W = inst_lift_wingbeats(lf.vortX, lf.(rate_name), tau, freq, obj.lift_fit_H, time, image);
         W.freq = freq;
     end
 
@@ -4211,6 +4231,11 @@ methods (Access = private)
         switch var_name
             case "inst_lift.vortX",  V = W.vortX;
             case "inst_lift.vortY",  V = W.vortY;
+            case "inst_lift.vortY_tilt"
+                % same per-wingbeat rate-only fit, tilting rate
+                Wt = obj.get_inst_wingbeats(case_files, cur_sel, "vortY_tilt_rate");
+                if isempty(Wt), return; end
+                V = Wt.vortY;
             otherwise,               V = W.vortXY;
         end
         if isempty(V)

@@ -412,6 +412,20 @@ catch
 end
 
 if ~bools.turbine
+% BA tilting omega_y lift (BA: x*w_y (tilt)): time integral of the
+% bin-averaged per-frame tilting rate (lift_before_avg.vortY_tilt_rate),
+% so the correlations <u'w_y'> and <v'w_x'> within each bin are kept
+% (lift.vortY_tilt in the _integral file uses the phase-averaged fields).
+% Same bin times, periodic mean removal and integral as get_wake_lift.
+% No SD: a per-frame SD of a time integral has no meaning (the band uses
+% lift_before_std.vortY_tilt_rate, see particle_integrals_case).
+if isfield(lift_before_avg, 'vortY_tilt_rate')
+    t_ba = bin_times(num_bins, 1/freq, bin_placement);
+    rate_ba = double(lift_before_avg.vortY_tilt_rate(:));
+    rate_ba = rate_ba - periodic_mean(rate_ba, t_ba(:), 1/freq);
+    lift_before_avg.vortY_tilt = reshape(cumtrapz(t_ba(:), rate_ba), 1, []);
+end
+
 % before-averaging (BA) forces: computed per frame, then averaged per bin
 S.lift_before_avg = lift_before_avg; S.drag_before_avg = drag_before_avg;
 S.lift_vel_before_avg = lift_vel_before_avg; S.drag_vel_before_avg = drag_vel_before_avg;

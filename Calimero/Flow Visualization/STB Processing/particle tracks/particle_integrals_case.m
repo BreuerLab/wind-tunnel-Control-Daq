@@ -158,7 +158,8 @@ function B = hr_series_se_frames(S_hr, Pbin, phi, w, H, period)
 % drag_before_std.*, lift_vel / drag_vel <- *_before_std. lift.vortY is
 % the time integral of a rate (get_wake_lift), so its noise is that of the
 % per-frame rate (lift_before_std.vortY_rate) carried through the same
-% integral (lift_vortY_operator).
+% integral (lift_vortY_operator); lift.vortY_tilt likewise from
+% lift_before_std.vortY_tilt_rate.
     B = struct();
     nb = numel(w);
     have = string(stb_who(Pbin));
@@ -182,6 +183,14 @@ function B = hr_series_se_frames(S_hr, Pbin, phi, w, H, period)
                     T.vortY = fit_se(D.(sd_name).vortY_rate, lift_vortY_operator(t, period));
                 else
                     fprintf('No per-frame omega_y rate in %s (binned processing before it was saved): no lift.vortY frame-scatter uncertainty\n', Pbin.fields);
+                end
+            elseif g == "vortY_tilt" && top == "lift"
+                % same as lift.vortY, from the per-frame tilting rate
+                if isfield(D.(sd_name), 'vortY_tilt_rate') && ok_sd(D.(sd_name).vortY_tilt_rate)
+                    t = phi(:) * period;
+                    T.vortY_tilt = fit_se(D.(sd_name).vortY_tilt_rate, lift_vortY_operator(t, period));
+                else
+                    fprintf('No per-frame tilting rate in %s (binned processing before it was saved): no lift.vortY_tilt frame-scatter uncertainty\n', Pbin.fields);
                 end
             elseif isfield(D.(sd_name), g) && ok_sd(D.(sd_name).(g)) && numel(S_hr.(top).(g)) == nb
                 T.(g) = fit_se(D.(sd_name).(g), []);
