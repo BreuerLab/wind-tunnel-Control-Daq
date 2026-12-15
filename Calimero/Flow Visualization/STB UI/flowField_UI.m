@@ -4387,12 +4387,13 @@ methods (Access = private)
         panel = ax.Parent;
         cb1 = findobj(panel, 'Type', 'colorbar'); % the hidden second one isn't found
         if isempty(B) || isempty(cb1)
+            % (the first colorbar is already a fresh full-height one, see
+            % the 3D plot branch of update_plot)
             delete(findall(panel, 'Type', 'axes', 'Tag', obj.SECOND_CB_AX_TAG));
-            if ~isempty(cb1) && isappdata(ax, 'second_cb_split')
-                cb1(1).Location = 'eastoutside'; % full height again
-                rmappdata(ax, 'second_cb_split');
-            end
             return
+        end
+        if ~isscalar(cb1)
+            delete(cb1(2:end)); % only ever one colorbar for the plot itself
         end
         cb1 = cb1(1);
         ax2 = obj.get_second_cb_axes(ax);
@@ -6562,6 +6563,13 @@ methods (Access = private)
             obj.geom_3D = struct('key', geom_key, 'surface', surface_data, 'Q', Q);
             obj.stack_window_3D = xlims;
             surface_data = obj.flip_stack_x(surface_data); % downstream to +x (cache stays unflipped)
+            % colorbar split for a second colour variable last time: start
+            % from a fresh one (setColorBar can add a new colorbar next to
+            % the moved one instead of reusing it, leaving both drawn)
+            if isappdata(ax, 'second_cb_split')
+                delete(findobj(ax.Parent, 'Type', 'colorbar'));
+                rmappdata(ax, 'second_cb_split');
+            end
             setColorBar(ax, params)
             obj.apply_var_colormap(ax, obj.variable_name); % ω_y purple-green
 
