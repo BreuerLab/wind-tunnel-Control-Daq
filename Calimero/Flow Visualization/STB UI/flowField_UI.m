@@ -32,6 +32,29 @@ properties (Constant, Access = private)
     % "Remove Small" default: hide isosurface pieces with fewer
     % triangles than this % of the largest piece (0 = keep everything)
     REMOVE_SMALL_DEFAULT = 1;
+    % "phase avg: 3D plot" second colour variable (dropdown above the
+    % colour-limit slider). Each vertex of the isosurface is coloured by
+    % both variables, each with its own diverging colormap, weighted by
+    % how much the local vorticity points along the vorticity component
+    % each variable belongs to (squared direction cosines,
+    % (ω_i/|ω|)^2). Whatever is left (the third component) is drawn in
+    % BLEND_REST_COLOR. E.g. ω_x + ω_y: tip / root vortices in the ω_x
+    % colours, start / stop vortices in the ω_y colours; lift (U y ω_x) +
+    % ω_y: local lift contribution and the sign of dΓ/dt.
+    COLOR_VAR2_NONE = "none";
+    % second variables offered (vorticity component of each: blend_component)
+    COLOR_VAR2_LIST = ["none", "ω_x", "ω_y", "ω_z", "lift (U y ω_x)"];
+    % second colormap anchors, negative -> zero -> positive: purple-green
+    % (distinct from the red-blue of the first variable), and on Card
+    % Style (red-green first variable) blue-gold
+    BLEND_CMAP2_ANCHORS = [0.25 0.00 0.30; 0.60 0.44 0.71; 0.97 0.97 0.97; ...
+                           0.50 0.76 0.47; 0.00 0.27 0.11];
+    BLEND_CARD_CMAP2_ANCHORS = [0.08 0.20 0.52; 0.38 0.55 0.82; 0.93 0.89 0.78; ...
+                                0.92 0.72 0.30; 0.66 0.42 0.02];
+    BLEND_REST_COLOR = [0.62 0.62 0.62]; % vertices whose vorticity is along neither component
+    SECOND_CB_TAG = "second_colorbar_3D";    % the second variable's colorbar
+    SECOND_CB_AX_TAG = "second_colorbar_ax_3D"; % hidden axes holding its colormap
+    SECOND_CB_GAP_FRAC = 0.08; % gap between the two stacked colorbars, fraction of their total height
     % Derived variable: lift integrand from the wake, computed on the fly
     % from stored fields (term1 in get_wake_lift: -U .* y .* -vortX, with y
     % measured from the mirror centerline)
@@ -296,6 +319,15 @@ properties
     param_panel;
     var_dropdown;
     clim_slider;
+    % "phase avg: 3D plot" second colour variable (see COLOR_VAR2_LIST):
+    % its name ("none" = off), dropdown + colour-limit slider and the grid
+    % holding them, and the vorticity components and second variable
+    % sampled for it (cached with the isosurface's geometry key)
+    color_var2 = "none";
+    color_var2_dropdown;
+    clim2_slider;
+    color_var2_grid;
+    blend_cache_3D;
     slider;
     play_button;
     iso_slider;
@@ -978,9 +1010,10 @@ methods
         end
         pause(1) % wait until GUI opened
 
-        sidebar_grid = uigridlayout(option_panel, [17, 1]);
+        sidebar_grid = uigridlayout(option_panel, [18, 1]);
         sidebar_grid.ColumnWidth = {'1x'};
-        sidebar_grid.RowHeight = {30, 30, 30, 30, 30, 30, 35, 30, 30, 30, 30, 30, 30, 0, 30, 30, 30};
+        % row 7: second colour variable (phase avg: 3D plot only)
+        sidebar_grid.RowHeight = {30, 30, 30, 30, 30, 30, 0, 35, 30, 30, 30, 30, 30, 30, 0, 30, 30, 30};
         sidebar_grid.Padding = [10 10 10 10];
         sidebar_grid.RowSpacing = 6;
         if isprop(sidebar_grid, "Scrollable")
@@ -1074,8 +1107,41 @@ methods
         obj.variable_name = obj.var_dropdown.Value; % use current value in box
         obj.var_dropdown.ValueChangedFcn = @(src, event) variable_change(src, event, plot_area_panel);
 
+        % Second colour variable for "phase avg: 3D plot" (row hidden on
+        % the other plots): dropdown, then its own colour-limit slider
+        obj.color_var2_grid = uigridlayout(sidebar_grid, [2, 1]);
+        obj.color_var2_grid.Layout.Row = 7;
+        obj.color_var2_grid.Layout.Column = 1;
+        obj.color_var2_grid.ColumnWidth = {'1x'};
+        obj.color_var2_grid.RowHeight = {30, 35};
+        obj.color_var2_grid.Padding = [0 0 0 0];
+        obj.color_var2_grid.RowSpacing = 4;
+        obj.color_var2_grid.Visible = "off";
+
+        obj.color_var2_dropdown = uidropdown(obj.color_var2_grid);
+        obj.color_var2_dropdown.Layout.Row = 1;
+        obj.color_var2_dropdown.Layout.Column = 1;
+        obj.color_var2_dropdown.Items = "2nd colour: " + obj.COLOR_VAR2_LIST;
+        obj.color_var2_dropdown.ItemsData = obj.COLOR_VAR2_LIST;
+        obj.color_var2_dropdown.Value = obj.color_var2;
+        obj.color_var2_dropdown.Tooltip = "Second colour variable on the isosurface, with its own colormap " + ...
+            "and the slider below. Each point is coloured by the variable whose vorticity component " + ...
+            "the local vorticity points along (ω_x / lift: streamwise, ω_y: spanwise, ω_z: vertical); " + ...
+            "points along the remaining component are grey. The first variable must be ω_x, ω_y, ω_z or lift " + ...
+            "on a different component (other first variables share the colouring with whatever the second doesn't take)";
+        obj.color_var2_dropdown.ValueChangedFcn = @(src, event) color_var2_change(src, event, plot_area_panel);
+
+        obj.clim2_slider = uislider(obj.color_var2_grid, "range");
+        obj.clim2_slider.Layout.Row = 2;
+        obj.clim2_slider.Layout.Column = 1;
+        obj.clim2_slider.Limits = [-1 1];
+        obj.clim2_slider.Value = [-0.5 0.5];
+        obj.clim2_slider.Enable = "off";
+        obj.clim2_slider.Tooltip = "Colour limits of the second colour variable";
+        obj.clim2_slider.ValueChangedFcn = @(src, event) clim2_change(src, event, plot_area_panel);
+
         obj.clim_slider = uislider(sidebar_grid, "range");
-        obj.clim_slider.Layout.Row = 7;
+        obj.clim_slider.Layout.Row = 8;
         obj.clim_slider.Layout.Column = 1;
         clim_center = mean(obj.clims(1,:));
         clim_range = (obj.clim_scale/2)*diff(obj.clims(1,:));
@@ -1087,7 +1153,7 @@ methods
         % one of them is shown, the row grows to fit these): number of y
         % sections, then the uncertainty mask of the section averages
         obj.section_grid = uigridlayout(sidebar_grid, [3, 3]);
-        obj.section_grid.Layout.Row = 7;
+        obj.section_grid.Layout.Row = 8;
         obj.section_grid.Layout.Column = 1;
         obj.section_grid.ColumnWidth = {'1x', 55, '1x'};
         obj.section_grid.RowHeight = {30, 30, 30};
@@ -1154,7 +1220,7 @@ methods
         sec_sub_dropdown.ValueChangedFcn = @(src, event) section_sub_case_change(src, event, plot_area_panel);
 
         trim_button = uibutton(sidebar_grid, "state");
-        trim_button.Layout.Row = 8;
+        trim_button.Layout.Row = 9;
         trim_button.Layout.Column = 1;
         trim_button.Value = true;
         trim_button.Text = "Trim";
@@ -1163,7 +1229,7 @@ methods
         trim_button.ValueChangedFcn = @(src, event) trim_change(src, event, plot_area_panel);
 
         mirror_button = uibutton(sidebar_grid, "state");
-        mirror_button.Layout.Row = 9;
+        mirror_button.Layout.Row = 10;
         mirror_button.Layout.Column = 1;
         mirror_button.Text = "Mirror";
         mirror_button.FontSize = 18;
@@ -1171,7 +1237,7 @@ methods
         mirror_button.ValueChangedFcn = @(src, event) mirror_change(src, event, plot_area_panel);
 
         filter_button = uibutton(sidebar_grid, "state");
-        filter_button.Layout.Row = 10;
+        filter_button.Layout.Row = 11;
         filter_button.Layout.Column = 1;
         filter_button.Text = "Filter";
         filter_button.FontSize = 18;
@@ -1183,7 +1249,7 @@ methods
         % and Full Section (the same over the whole test section, only
         % available while Extrapolate is on) share a row
         extrap_grid = uigridlayout(sidebar_grid, [1, 2]);
-        extrap_grid.Layout.Row = 11;
+        extrap_grid.Layout.Row = 12;
         extrap_grid.Layout.Column = 1;
         extrap_grid.ColumnWidth = {'1x', '1x'};
         extrap_grid.RowHeight = {'1x'};
@@ -1213,7 +1279,7 @@ methods
 
         % Noise Floor and its threshold share a row
         floor_grid = uigridlayout(sidebar_grid, [1, 2]);
-        floor_grid.Layout.Row = 12;
+        floor_grid.Layout.Row = 13;
         floor_grid.Layout.Column = 1;
         floor_grid.ColumnWidth = {'1x', 64};
         floor_grid.RowHeight = {'1x'};
@@ -1237,7 +1303,7 @@ methods
 
         % Q-mask and its threshold share a row
         q_mask_grid = uigridlayout(sidebar_grid, [1, 2]);
-        q_mask_grid.Layout.Row = 13;
+        q_mask_grid.Layout.Row = 14;
         q_mask_grid.Layout.Column = 1;
         q_mask_grid.ColumnWidth = {'1x', 64};
         q_mask_grid.RowHeight = {'1x'};
@@ -1368,7 +1434,7 @@ methods
         obj.play_button.ValueChangedFcn = @(src, event) playStop_change(src, event, plot_area_panel);
 
         obj.param_panel = uipanel(sidebar_grid);
-        obj.param_panel.Layout.Row = 14;
+        obj.param_panel.Layout.Row = 15;
         obj.param_panel.Layout.Column = 1;
         obj.param_panel.Visible = "off";
         obj.param_panel.Title = "3D Plot Parameters";
@@ -1845,7 +1911,7 @@ methods
             "Display only: the data and other calculations are unchanged");
 
         save_button = uibutton(sidebar_grid, "state");
-        save_button.Layout.Row = 15;
+        save_button.Layout.Row = 16;
         save_button.Layout.Column = 1;
         save_button.Text = "Save Figure";
         save_button.FontSize = 18;
@@ -1855,7 +1921,7 @@ methods
         % Saves "phase avg: movie" / "phase std: movie" as a .gif, one
         % frame per phase bin
         save_movie_button = uibutton(sidebar_grid, "push");
-        save_movie_button.Layout.Row = 16;
+        save_movie_button.Layout.Row = 17;
         save_movie_button.Layout.Column = 1;
         save_movie_button.Text = "Save Movie";
         save_movie_button.FontSize = 18;
@@ -1868,7 +1934,7 @@ methods
         % Uncertainty isolines on the 2D plots (types 1-4), like Unc Mask
         % for the 3D plot
         unc_cen_grid = uigridlayout(sidebar_grid, [5, 2]);
-        unc_cen_grid.Layout.Row = 17;
+        unc_cen_grid.Layout.Row = 18;
         unc_cen_grid.Layout.Column = 1;
         unc_cen_grid.ColumnWidth = {'1x', '1x'};
         unc_cen_grid.RowHeight = {30, 30, 30, 30, 52};
@@ -1998,6 +2064,7 @@ methods
         % Set up plot titles and axes
         set_unc_contour_visibility();
         set_param_panel_visibility(obj.is_3D_plot_type());
+        set_color_var2_visibility();
         obj.set_section_controls();
         obj.update_plot(plot_area_panel);
 
@@ -2132,6 +2199,49 @@ methods
             obj.update_plot(plot_panel);
         end
 
+        % Second colour variable of "phase avg: 3D plot"
+        function color_var2_change(src, ~, plot_panel)
+            obj.color_var2 = string(src.Value);
+            obj.update_color_limit_slider2();
+            obj.update_plot(plot_panel); % same isosurface, recoloured
+        end
+
+        % Its colour limits (snapped like clim_change)
+        function clim2_change(src, event, plot_panel)
+            ticks = obj.clim2_slider.MinorTicks;
+            newMin = src.Value(1);
+            newMax = src.Value(2);
+            if ~isempty(ticks)
+                if newMin ~= event.PreviousValue(1)
+                    newMin = interp1(ticks, ticks, newMin, 'nearest', 'extrap');
+                end
+                if newMax ~= event.PreviousValue(2)
+                    newMax = interp1(ticks, ticks, newMax, 'nearest', 'extrap');
+                end
+            end
+            if newMin >= newMax
+                newMin = event.PreviousValue(1);
+                newMax = event.PreviousValue(2);
+            end
+            src.Value = [newMin, newMax];
+            obj.set_color_limits(obj.color_var2, [newMin newMax]);
+            obj.update_plot(plot_panel);
+        end
+
+        % the second colour variable's row: "phase avg: 3D plot" only
+        function set_color_var2_visibility()
+            row_heights = sidebar_grid.RowHeight;
+            if obj.plot_type == obj.plot_types(5)
+                obj.color_var2_grid.Visible = "on";
+                row_heights{7} = 30 + 35 + obj.color_var2_grid.RowSpacing;
+                obj.update_color_limit_slider2();
+            else
+                obj.color_var2_grid.Visible = "off";
+                row_heights{7} = 0;
+            end
+            sidebar_grid.RowHeight = row_heights;
+        end
+
         function refresh_distance_dropdown()
             obj.set_downstream_options_for_source_mode(obj.source_mode);
             if isempty(obj.distance_labels)
@@ -2205,6 +2315,7 @@ methods
             obj.update_color_limit_slider();
 
             set_param_panel_visibility(obj.is_3D_plot_type());
+            set_color_var2_visibility();
             set_unc_contour_visibility();
             obj.set_section_controls();
             set_merged_controls();
@@ -2347,12 +2458,12 @@ methods
                 unc_contour_button.Visible = "on";
                 std_contour_button.Visible = "on";
                 std_mask_grid.Visible = "on";
-                row_heights{17} = 30 + 30 + 30 + 2 * unc_cen_grid.RowSpacing;
+                row_heights{18} = 30 + 30 + 30 + 2 * unc_cen_grid.RowSpacing;
             else
                 unc_contour_button.Visible = "off";
                 std_contour_button.Visible = "off";
                 std_mask_grid.Visible = "off";
-                row_heights{17} = 0;
+                row_heights{18} = 0;
             end
             % Save Movie: the 2D movies (phase avg / phase std) and both 3D
             % plots
@@ -2366,7 +2477,7 @@ methods
                 cen_unc_grid.Visible = "on";
                 crop_grid_2D.Visible = "on";
                 unc_cen_grid.RowHeight = {30, 30, 30, 30, 52};
-                row_heights{17} = 30 + 30 + 30 + 30 + 52 + 4 * unc_cen_grid.RowSpacing;
+                row_heights{18} = 30 + 30 + 30 + 30 + 52 + 4 * unc_cen_grid.RowSpacing;
             else
                 centroid_button.Visible = "off";
                 cen_unc_grid.Visible = "off";
@@ -2411,10 +2522,10 @@ methods
             row_heights = sidebar_grid.RowHeight;
             if is_visible
                 obj.param_panel.Visible = "on";
-                row_heights{14} = 917; % + the Robot / Mid-Stroke row, x limits row, slice planes
+                row_heights{15} = 917; % + the Robot / Mid-Stroke row, x limits row, slice planes
             else
                 obj.param_panel.Visible = "off";
-                row_heights{14} = 0;
+                row_heights{15} = 0;
             end
             sidebar_grid.RowHeight = row_heights;
         end
@@ -3118,6 +3229,11 @@ methods
                 obj.remove_card_style(ax);
                 obj.update_robot_light(ax); % back to the robot's own light
                 obj.restore_card_panel(plot_panel);
+            end
+            % two colour variables: the colours are baked into the
+            % vertices (RGB), so recolour them with the other colormaps
+            if obj.plot_type == obj.plot_types(5) && obj.color_var2 ~= obj.COLOR_VAR2_NONE
+                obj.update_plot(plot_panel); % same isosurface, recoloured
             end
         end
 
@@ -4034,6 +4150,260 @@ methods (Access = private)
         cmap = interp1(linspace(0, 1, size(anchors, 1)), anchors, linspace(0, 1, n));
     end
 
+    % ---- "phase avg: 3D plot" second colour variable ----------------
+
+    % Vorticity component (1 = x, 2 = y, 3 = z) a colour variable belongs
+    % to for the blending weights; 0 for anything else
+    function c = blend_component(obj, var_name)
+        switch string(var_name)
+            case {"ω_x", string(obj.LIFT_WX_VAR)}
+                c = 1;
+            case "ω_y"
+                c = 2;
+            case "ω_z"
+                c = 3;
+            otherwise
+                c = 0;
+        end
+    end
+
+    % What the second colour variable needs, or [] (with a note why) when
+    % it's off or can't be used: B.var2 / field2, the components c1 / c2
+    % of the two variables, the fields to load, and the cache key (no
+    % frame or shift: the fields are the unshifted phase averages)
+    function [B, note] = get_blend_setup_3D(obj, use_extrapolated_data, using_time_avg_file)
+        B = [];
+        note = "";
+        if obj.color_var2 == obj.COLOR_VAR2_NONE
+            return
+        end
+        if use_extrapolated_data || using_time_avg_file
+            note = "2nd colour variable: only on the measured phase average (not Extrapolate), " + ...
+                "drawn with the first variable only";
+            return
+        end
+        c1 = obj.blend_component(obj.variable_name);
+        c2 = obj.blend_component(obj.color_var2);
+        if c1 == c2
+            note = "2nd colour variable: " + obj.color_var2 + " is on the same vorticity component as " + ...
+                obj.variable_name + ", drawn with the first variable only";
+            return
+        end
+        B.var2 = obj.color_var2;
+        B.field2 = string(obj.variable_name_dict(char(obj.color_var2)));
+        B.c1 = c1;
+        B.c2 = c2;
+        B.load_vars = ["vortX_phase_avg", "vortY_phase_avg", "vortZ_phase_avg"];
+        if B.field2 == obj.LIFT_WX_FIELD
+            B.load_vars = [B.load_vars, string(obj.get_lift_wx_inputs(false))];
+        end
+        case_files = obj.get_current_case();
+        B.key = strjoin([stb_name(case_files), stb_file_stamp(case_files), B.var2, ...
+            string(obj.trim_bool), mat2str(obj.trim_y_bounds), mat2str(obj.trim_z_bounds), ...
+            string(obj.mirror_bool), mat2str(obj.mirror_center_y), string(obj.filter_bool)], "|");
+        B.cache_hit = ~isempty(obj.blend_cache_3D) && obj.blend_cache_3D.key == B.key;
+    end
+
+    % ω_x, ω_y, ω_z and the second variable on the centre plane, trimmed,
+    % mirrored (ω_x, ω_z and v change sign on the mirrored side, as the
+    % plotted variable) and filtered exactly like the plotted variable.
+    % idx: trim (y, z) and mirror (m) indices from update_plot. [] if the
+    % fields aren't in the file.
+    function F = prep_blend_fields_3D(obj, d, B, planeIdx, idx)
+        F = [];
+        if ~all(isfield(d, {'vortX_phase_avg', 'vortY_phase_avg', 'vortZ_phase_avg'}))
+            return
+        end
+        if B.field2 == obj.LIFT_WX_FIELD
+            if ~all(isfield(d, cellstr(string(obj.get_lift_wx_inputs(false)))))
+                return
+            end
+            v2 = obj.compute_lift_wx_field(d, false);
+        elseif isfield(d, B.field2)
+            v2 = d.(B.field2);
+        else
+            return
+        end
+        flip2 = any(contains(["v", "ω_z", "ω_x"], B.var2)); % as cFlip in update_plot
+        F.wx = prep(d.vortX_phase_avg, true);
+        F.wy = prep(d.vortY_phase_avg, false);
+        F.wz = prep(d.vortZ_phase_avg, true);
+        F.v2 = prep(v2, flip2);
+
+        function A = prep(A, flip_sign)
+            A = squeeze(A(planeIdx, :, :, :));
+            if obj.trim_bool
+                A = A(idx.y, idx.z, :);
+            end
+            if obj.mirror_bool
+                A = A(idx.m, :, :);
+                A_add = flip(A(2:end, :, :), 1);
+                if flip_sign
+                    A_add = -A_add;
+                end
+                A = [A_add; A];
+            end
+            if obj.filter_bool
+                A = obj.nan_safe_medfilt(A);
+            end
+        end
+    end
+
+    % Colormaps / limits of both variables: the first as its colorbar
+    % (setColorBar, or Card Style's red-green), the second from
+    % BLEND_CMAP2_ANCHORS (Card Style: BLEND_CARD_CMAP2_ANCHORS, symmetric)
+    function B = set_blend_colormaps_3D(obj, ax, B)
+        clim2 = obj.get_color_limits(B.var2);
+        if obj.card_style
+            B.cmap1 = obj.card_colormap(256);
+            c = max(abs(ax.CLim));
+            B.clim1 = [-c c];
+            c2 = max(abs(clim2));
+            B.clim2 = [-c2 c2];
+            anchors2 = obj.BLEND_CARD_CMAP2_ANCHORS;
+        else
+            B.cmap1 = ax.Colormap;
+            B.clim1 = ax.CLim;
+            B.clim2 = clim2;
+            anchors2 = obj.BLEND_CMAP2_ANCHORS;
+        end
+        if B.clim1(2) <= B.clim1(1)
+            B.clim1 = B.clim1(1) + [-1 1] * max(abs(B.clim1(1)), 1);
+        end
+        if B.clim2(2) <= B.clim2(1)
+            B.clim2 = B.clim2(1) + [-1 1] * max(abs(B.clim2(1)), 1);
+        end
+        B.cmap2 = obj.diverging_cmap(anchors2, B.clim2, 256);
+    end
+
+    % n colours over lims (linear, as a colorbar shows them) from
+    % diverging anchors (negative -> zero -> positive), with the middle
+    % anchor at zero even when lims aren't symmetric
+    function cmap = diverging_cmap(~, anchors, lims, n)
+        v = linspace(lims(1), lims(2), n)';
+        u = zeros(n, 1);
+        neg = v < 0;
+        u(neg) = v(neg) / max(-lims(1), eps);
+        u(~neg) = v(~neg) / max(lims(2), eps);
+        u = min(max(u, -1), 1);
+        cmap = interp1(linspace(-1, 1, size(anchors, 1))', anchors, u);
+    end
+
+    % RGB of values v (column) on cmap spread linearly over lims, as
+    % the axes would map them (clamped); NaN -> BLEND_REST_COLOR
+    function rgb = map_to_cmap(obj, v, cmap, lims)
+        n = size(cmap, 1);
+        t = (v(:) - lims(1)) / (lims(2) - lims(1));
+        t = min(max(t, 0), 1);
+        rgb = interp1((1:n)', cmap, 1 + t * (n - 1));
+        bad = any(isnan(rgb), 2);
+        rgb(bad, :) = repmat(obj.BLEND_REST_COLOR, nnz(bad), 1);
+    end
+
+    % Vertex colours of surface s (unflipped, as stack_vortices_3D made it
+    % with params): first variable c1 (its values at the vertices) on its
+    % colormap, second variable on its own, weighted by (ω_i/|ω|)^2 of
+    % their components; the remainder in BLEND_REST_COLOR
+    function rgb = blend_colors_3D(obj, s, c1, y, z, Q, cycle_freq, params, B)
+        params.surface = s;
+        wx = sample(B.F.wx);
+        wy = sample(B.F.wy);
+        wz = sample(B.F.wz);
+        v2 = sample(B.F.v2);
+        e = [wx, wy, wz].^2 ./ (wx.^2 + wy.^2 + wz.^2);
+        e(~isfinite(e)) = 0;
+        w2 = e(:, B.c2);
+        if B.c1 > 0
+            w1 = e(:, B.c1);
+        else
+            w1 = 1 - w2; % first variable isn't a vorticity component: it takes the rest
+        end
+        rest = max(1 - w1 - w2, 0);
+        rgb = w1 .* obj.map_to_cmap(c1, B.cmap1, B.clim1) + ...
+            w2 .* obj.map_to_cmap(v2, B.cmap2, B.clim2) + rest .* obj.BLEND_REST_COLOR;
+        rgb = min(max(rgb, 0), 1);
+
+        % a field at the surface's vertices (same stack, shift and cycles)
+        function v = sample(A)
+            [~, ~, v] = stack_vortices_3D(y, z, A, Q, cycle_freq, params);
+            v = v(:);
+        end
+    end
+
+    % The second variable's colorbar, stacked under the first (top half:
+    % first variable, bottom half: second), or removed when B is empty.
+    % Its colormap lives on a small hidden axes (HandleVisibility off, so
+    % the findobj(..., 'axes') calls elsewhere still find only the plot).
+    function update_second_colorbar(obj, ax, B)
+        panel = ax.Parent;
+        ax2 = findall(panel, 'Type', 'axes', 'Tag', obj.SECOND_CB_AX_TAG);
+        cb1 = findobj(panel, 'Type', 'colorbar'); % the hidden second one isn't found
+        if isempty(B) || isempty(cb1)
+            delete(ax2);
+            if ~isempty(cb1) && isappdata(ax, 'second_cb_split')
+                cb1(1).Location = 'eastoutside'; % full height again
+                rmappdata(ax, 'second_cb_split');
+            end
+            return
+        end
+        cb1 = cb1(1);
+        cb2 = findall(panel, 'Type', 'colorbar', 'Tag', obj.SECOND_CB_TAG);
+        if isempty(ax2)
+            ax2 = axes(panel, 'Units', 'normalized', 'Position', [0 0 0.001 0.001], ...
+                'Visible', 'off', 'HandleVisibility', 'off', 'HitTest', 'off', ...
+                'PickableParts', 'none', 'Tag', obj.SECOND_CB_AX_TAG);
+            fig = ancestor(ax, 'figure');
+            if ~isempty(fig)
+                fig.CurrentAxes = ax; % gca stays the plot
+            end
+            cb2 = [];
+        else
+            ax2 = ax2(1);
+        end
+        if isempty(cb2)
+            cb2 = colorbar(ax2);
+            cb2.Tag = obj.SECOND_CB_TAG;
+            cb2.HandleVisibility = 'off';
+        else
+            cb2 = cb2(1);
+        end
+        ax2.Colormap = B.cmap2;
+        ax2.CLim = B.clim2;
+        cb2.FontSize = cb1.FontSize;
+        ylabel(cb2, obj.label_dict(char(B.var2)), 'Interpreter', 'latex', 'FontSize', 18, 'Rotation', 0);
+
+        % where the single colorbar goes, then split it between the two
+        cb1.Location = 'eastoutside';
+        drawnow
+        cb1.Units = 'normalized';
+        cb2.Units = 'normalized';
+        obj.place_colorbar_pair(cb1, cb2, cb1.Position);
+        setappdata(ax, 'second_cb_split', true);
+    end
+
+    % First colorbar in the top part of rect pos ([x y w h]), the second
+    % (if any) in the bottom part, SECOND_CB_GAP_FRAC of it between them
+    function place_colorbar_pair(obj, cb1, cb2, pos)
+        if isempty(cb2) || ~isvalid(cb2)
+            cb1.Position = pos;
+            return
+        end
+        gap = obj.SECOND_CB_GAP_FRAC * pos(4);
+        h = (pos(4) - gap) / 2;
+        cb1.Position = [pos(1), pos(2) + h + gap, pos(3), h];
+        cb2.Units = cb1.Units;
+        cb2.Position = [pos(1), pos(2), pos(3), h];
+    end
+
+    % The rect place_colorbar_pair spread the colorbar(s) over
+    function pos = colorbar_pair_rect(~, cb1, cb2)
+        pos = cb1.Position;
+        if ~isempty(cb2) && isvalid(cb2)
+            p2 = cb2.Position;
+            pos = [pos(1), p2(2), pos(3), pos(2) + pos(4) - p2(2)];
+        end
+    end
+
     % Stroke reversals for the 3D plot from the phase-averaged wing
     % position (max = top of the stroke, upstroke -> downstroke; min =
     % bottom, downstroke -> upstroke), in flow bins. [] if not saved.
@@ -4130,6 +4500,9 @@ methods (Access = private)
             params_ext.shift = 0;
             N = S3.params.num_bins;
             [xl_ext, s_ext, c_ext] = stack_vortices_3D(S3.y, S3.z, S3.val, S3.Q, S3.cycle_freq, params_ext);
+            if isfield(S3, 'blend') && ~isempty(S3.blend)
+                c_ext = obj.blend_colors_3D(s_ext, c_ext, S3.y, S3.z, S3.Q, S3.cycle_freq, params_ext, S3.blend);
+            end
             S3.ext = struct('vertices', s_ext.vertices, 'faces', s_ext.faces, 'faces_all', s_ext.faces, ...
                 'cdata', c_ext, 'dz', xl_ext(2) / (params_ext.num_cycles * N - 1), ... % bin spacing on the x-axis
                 'rs_key', "");
@@ -5423,6 +5796,11 @@ methods (Access = private)
         else
             delete(ax);
         end
+        % second colour variable's colorbar (hidden axes, not found above):
+        % only kept on the same "phase avg: 3D plot" axes
+        if ~obj.plot_hold_bool || obj.plot_type ~= obj.plot_types(5) || obj.color_var2 == obj.COLOR_VAR2_NONE
+            delete(findall(plot_panel, 'Type', 'axes', 'Tag', obj.SECOND_CB_AX_TAG));
+        end
 
         plot_idx = find(obj.plot_types == obj.plot_type);
         if ~obj.is_3D_plot_type()
@@ -5563,6 +5941,7 @@ methods (Access = private)
         end
 
         geom_hit = false;
+        blend_3D = []; % second colour variable of the 3D plot (get_blend_setup_3D)
         if plot_idx == 5 || plot_idx == 9 % 3D plot or planar average
             iso_var_name = obj.variable_name_dict(obj.iso_var);
 
@@ -5583,6 +5962,19 @@ methods (Access = private)
             end
             if plot_idx == 5 && ~geom_hit && obj.unc_mask_bool && ~use_extrapolated_data
                 vars{end+1} = "uncTot_phase_avg";
+            end
+            if plot_idx == 5
+                [blend_3D, blend_note] = obj.get_blend_setup_3D(use_extrapolated_data, using_time_avg_file);
+                if strlength(blend_note) > 0
+                    disp(blend_note)
+                end
+                if ~isempty(blend_3D) && ~blend_3D.cache_hit
+                    for blend_var = blend_3D.load_vars
+                        if ~any(strcmp(string(vars), blend_var))
+                            vars{end+1} = blend_var; %#ok<AGROW>
+                        end
+                    end
+                end
             end
         elseif plot_idx == 4
             var_name = obj.std_var_name_dict(obj.variable_name);
@@ -6132,6 +6524,38 @@ methods (Access = private)
             obj.stack_window_3D = xlims;
             surface_data = obj.flip_stack_x(surface_data); % downstream to +x (cache stays unflipped)
             setColorBar(ax, params)
+
+            % Second colour variable: vorticity components and the second
+            % variable, trimmed / mirrored / filtered like val (cached:
+            % changing the colour limits or Card Style only recolours),
+            % then both variables blended into RGB vertex colours
+            if ~isempty(blend_3D)
+                if blend_3D.cache_hit
+                    blend_3D.F = obj.blend_cache_3D.F;
+                else
+                    blend_idx = struct('y', [], 'z', [], 'm', []);
+                    if obj.trim_bool
+                        blend_idx.y = y_idx;
+                        blend_idx.z = z_idx;
+                    end
+                    if obj.mirror_bool
+                        blend_idx.m = y_idx_m;
+                    end
+                    blend_3D.F = obj.prep_blend_fields_3D(d, blend_3D, planeIdx, blend_idx);
+                    if isempty(blend_3D.F)
+                        disp("2nd colour variable: vorticity fields not in this file, drawn with the first variable only")
+                        blend_3D = [];
+                    else
+                        obj.blend_cache_3D = struct('key', blend_3D.key, 'F', blend_3D.F);
+                    end
+                end
+            end
+            if ~isempty(blend_3D)
+                blend_3D = obj.set_blend_colormaps_3D(ax, blend_3D);
+                color_data = obj.blend_colors_3D(obj.geom_3D.surface, color_data, ...
+                    y, z, Q, d.cycle_freq, params, blend_3D);
+            end
+            obj.update_second_colorbar(ax, blend_3D);
             % the wake's window (otherwise multiple wingbeats get awkward
             % extra space), or its Fix Limits x part, and the robot; also
             % holds while playing
@@ -6145,6 +6569,7 @@ methods (Access = private)
                 'stroke_flip_bins', stroke_flip_bins, ...
                 'd_info', struct('num_bins', d.num_bins, 'cycle_freq', d.cycle_freq, 'L', d.L), ...
                 'ax', []);
+            obj.surf_3D.blend = blend_3D; % Play / stroke order recolour the extended surface too
 
             if obj.play && isscalar(p)
                 % frames only slide one precomputed surface along x (the
@@ -7498,11 +7923,11 @@ methods (Access = private)
         if is_section
             obj.section_grid.Visible = "on";
             obj.clim_slider.Visible = "off";
-            row_heights{7} = 98;   % section count, uncertainty mask, PIV Body Sub rows
+            row_heights{8} = 98;   % section count, uncertainty mask, PIV Body Sub rows
         else
             obj.section_grid.Visible = "off";
             obj.clim_slider.Visible = "on";
-            row_heights{7} = 35;
+            row_heights{8} = 35;
         end
         sidebar.RowHeight = row_heights;
     end
@@ -8159,6 +8584,18 @@ methods (Access = private)
             end
         end
         cb = findall(fignew, 'Type', 'colorbar');
+        % second colour variable's colorbar (3D plot): stacked under the
+        % first, the pair laid out where the one colorbar would go
+        is_cb2 = false(size(cb));
+        for kc = 1:numel(cb)
+            is_cb2(kc) = strcmp(cb(kc).Tag, obj.SECOND_CB_TAG);
+        end
+        cb2 = cb(is_cb2);
+        cb = cb(~is_cb2);
+        if ~isscalar(cb2)
+            cb2 = [];
+        end
+        cbs = [cb(:); cb2(:)];
         ax_all = findall(fignew, 'Type', 'axes');
         if ~isscalar(cb) || isempty(ax_all) || ~obj.is_3D_plot_type()
             return
@@ -8167,7 +8604,7 @@ methods (Access = private)
         areas = arrayfun(@(a) prod(a.Position(3:4)), ax_all);
         [~, i_ax] = max(areas);
         ax_m = ax_all(i_ax);
-        cb.Units = 'normalized';
+        set(cbs, 'Units', 'normalized');
         ax_m.Units = 'normalized';
         cb_left = cb.Position(1); % before the colorbar is moved
 
@@ -8179,7 +8616,7 @@ methods (Access = private)
             % where the plot is drawn (colorbar hidden) and scale
             % the axes box evenly, about its centre, which scales
             % the scene with it, until its right edge clears.
-            cb.Visible = 'off';
+            set(cbs, 'Visible', 'off');
             ip = ax_m.InnerPosition;
             for it = 1:4
                 ax_m.InnerPosition = ip;
@@ -8196,7 +8633,7 @@ methods (Access = private)
                 c = ip(1:2) + ip(3:4) / 2;
                 ip = [c - k * ip(3:4) / 2, k * ip(3:4)];
             end
-            cb.Visible = 'on';
+            set(cbs, 'Visible', 'on');
             layout.ax_pos = ip;
         end
         ax_m.InnerPosition = layout.ax_pos;
@@ -8204,9 +8641,9 @@ methods (Access = private)
         if isempty(layout.cb_pos)
             % height of what's drawn (plot, axis labels, robot),
             % measured with the colorbar hidden
-            cb.Visible = 'off';
+            set(cbs, 'Visible', 'off');
             img0 = print(fignew, '-RGBImage', '-r0');
-            cb.Visible = 'on';
+            set(cbs, 'Visible', 'on');
             bg0 = img0(1, 1, :);
             rows0 = find(any(any(abs(int16(img0) - int16(bg0)) > 8, 3), 2));
             if isempty(rows0)
@@ -8219,8 +8656,8 @@ methods (Access = private)
             hgt = obj.MOVIE_CB_HEIGHT_FRAC * (y_hi - y_lo);
             layout.cb_pos = [cb_left, (y_lo + y_hi) / 2 - hgt / 2, pos(3), hgt];
         end
-        cb.Units = 'normalized';
-        cb.Position = layout.cb_pos;
+        set(cbs, 'Units', 'normalized');
+        obj.place_colorbar_pair(cb, cb2, layout.cb_pos);
         ax_m.InnerPosition = layout.ax_pos; % again, in case moving the colorbar moved it
 
         % Final check, with the colorbar and axes where the frame has them
@@ -8233,15 +8670,15 @@ methods (Access = private)
         % and the new colorbar position are kept for the rest.
         if ~isfield(layout, 'cb_shift_done') || isempty(layout.cb_shift_done)
             layout.cb_shift_done = true;
-            cb.Visible = 'off';
+            set(cbs, 'Visible', 'off');
             img0 = print(fignew, '-RGBImage', '-r0');
-            cb.Visible = 'on';
+            set(cbs, 'Visible', 'on');
             bg0 = img0(1, 1, :);
             cols0 = find(any(any(abs(int16(img0) - int16(bg0)) > 8, 3), 1));
             if isempty(cols0)
                 return
             end
-            cb.Units = 'normalized';
+            set(cbs, 'Units', 'normalized');
             need = cols0(end) / size(img0, 2) + obj.MOVIE_CB_GAP; % normalized
             if need > cb.Position(1)
                 fig_units = fignew.Units;
@@ -8252,10 +8689,13 @@ methods (Access = private)
                 set(movers, 'Units', 'pixels');
                 fignew.Position(3) = Wf + dx;
                 cb.Position(1) = cb.Position(1) + dx;
+                if ~isempty(cb2)
+                    cb2.Position(1) = cb2.Position(1) + dx;
+                end
                 set(movers, 'Units', 'normalized');
                 fignew.Units = fig_units;
                 layout.ax_pos = ax_m.InnerPosition;
-                layout.cb_pos = cb.Position;
+                layout.cb_pos = obj.colorbar_pair_rect(cb, cb2);
             end
         end
     end
@@ -8355,6 +8795,12 @@ methods (Access = private)
         is_yy = arrayfun(@(a) numel(a.YAxis) > 1, ax);
         if any(~is_yy) || ~isempty(cb)
             copyobj([ax(~is_yy); cb(:)], fig);
+        end
+        % 3D plot's second colour variable: its hidden axes and colorbar
+        ax2 = findall(plot_panel, 'Type', 'axes', 'Tag', obj.SECOND_CB_AX_TAG);
+        cb2 = findall(plot_panel, 'Type', 'colorbar', 'Tag', obj.SECOND_CB_TAG);
+        if ~isempty(ax2) && ~isempty(cb2)
+            copyobj([ax2(1); cb2(1)], fig);
         end
         for a = ax(is_yy)'
             obj.copy_yyaxis_axes(a, fig);
@@ -8827,6 +9273,28 @@ methods (Access = private)
         if ~isempty(var_idx)
             clim_values(var_idx,:) = new_clims;
         end
+    end
+
+    % the second colour variable's colour-limit slider (3D plot)
+    function update_color_limit_slider2(obj)
+        if isempty(obj.clim2_slider) || ~isvalid(obj.clim2_slider)
+            return
+        end
+        if obj.color_var2 == obj.COLOR_VAR2_NONE
+            obj.clim2_slider.Enable = "off";
+            return
+        end
+        try
+            cur_clims = obj.get_color_limits(obj.color_var2);
+        catch
+            obj.clim2_slider.Enable = "off";
+            return
+        end
+        obj.clim2_slider.Enable = "on";
+        center = mean(cur_clims);
+        range = (obj.clim_scale/2)*diff(cur_clims);
+        obj.clim2_slider.Limits = [center - range, center + range];
+        obj.clim2_slider.Value = cur_clims;
     end
 
     function update_color_limit_slider(obj)
