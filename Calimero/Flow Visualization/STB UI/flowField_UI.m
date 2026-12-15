@@ -2232,10 +2232,10 @@ methods
             obj.update_plot(plot_panel);
         end
 
-        % the second colour variable's row: "phase avg: 3D plot" only
+        % the second colour variable's row: the two 3D plots only
         function set_color_var2_visibility()
             row_heights = sidebar_grid.RowHeight;
-            if obj.plot_type == obj.plot_types(5)
+            if obj.is_blend_plot_type()
                 obj.color_var2_grid.Visible = "on";
                 row_heights{7} = 30 + 35 + obj.color_var2_grid.RowSpacing;
                 obj.update_color_limit_slider2();
@@ -3236,7 +3236,7 @@ methods
             end
             % two colour variables: the colours are baked into the
             % vertices (RGB), so recolour them with the other colormaps
-            if obj.plot_type == obj.plot_types(5) && obj.color_var2 ~= obj.COLOR_VAR2_NONE
+            if obj.is_blend_plot_type() && obj.color_var2 ~= obj.COLOR_VAR2_NONE
                 obj.update_plot(plot_panel); % same isosurface, recoloured
             end
         end
@@ -3538,6 +3538,11 @@ methods (Access = private)
     % Plots built from every downstream position of a case ("phase avg: 3D
     % all planes", "seam comparison"): no position dropdown, the case list
     % spans all positions
+    % plot types with the second colour variable
+    function tf = is_blend_plot_type(obj)
+        tf = obj.plot_type == obj.plot_types(5) || obj.plot_type == obj.MERGED_3D_PLOT;
+    end
+
     function tf = is_all_planes_plot_type(obj)
         tf = obj.plot_type == obj.MERGED_3D_PLOT || obj.plot_type == obj.SEAM_PLOT;
     end
@@ -4173,8 +4178,7 @@ methods (Access = private)
 
     % What the second colour variable needs, or [] (with a note why) when
     % it's off or can't be used: B.var2 / field2, the components c1 / c2
-    % of the two variables, the fields to load, and the cache key (no
-    % frame or shift: the fields are the unshifted phase averages)
+    % of the two variables and the fields to load
     function [B, note] = get_blend_setup_3D(obj, use_extrapolated_data, using_time_avg_file)
         B = [];
         note = "";
@@ -4208,11 +4212,6 @@ methods (Access = private)
         if B.field2 == obj.LIFT_WX_FIELD
             B.load_vars = [B.load_vars, string(obj.get_lift_wx_inputs(false))];
         end
-        case_files = obj.get_current_case();
-        B.key = strjoin([stb_name(case_files), stb_file_stamp(case_files), B.var2, ...
-            string(obj.trim_bool), mat2str(obj.trim_y_bounds), mat2str(obj.trim_z_bounds), ...
-            string(obj.mirror_bool), mat2str(obj.mirror_center_y), string(obj.filter_bool)], "|");
-        B.cache_hit = ~isempty(obj.blend_cache_3D) && obj.blend_cache_3D.key == B.key;
     end
 
     % ω_x, ω_y, ω_z and the second variable on the centre plane, trimmed,
@@ -4344,24 +4343,28 @@ methods (Access = private)
     % their components; the remainder in BLEND_REST_COLOR
     function rgb = blend_colors_3D(obj, s, c1, y, z, Q, cycle_freq, params, B)
         params.surface = s;
-        wx = sample(B.F.wx);
-        wy = sample(B.F.wy);
-        wz = sample(B.F.wz);
-        v2 = sample(B.F.v2);
-        e = [wx, wy, wz].^2 ./ (wx.^2 + wy.^2 + wz.^2);
-        e(~isfinite(e)) = 0;
-        w1 = e(:, B.c1);
-        w2 = e(:, B.c2);
-        rest = max(1 - w1 - w2, 0);
-        rgb = w1 .* obj.map_to_cmap(c1, B.cmap1, B.clim1) + ...
-            w2 .* obj.map_to_cmap(v2, B.cmap2, B.clim2) + rest .* obj.BLEND_REST_COLOR;
-        rgb = min(max(rgb, 0), 1);
+        rgb = obj.blend_rgb(c1, sample(B.F.wx), sample(B.F.wy), sample(B.F.wz), sample(B.F.v2), B);
 
         % a field at the surface's vertices (same stack, shift and cycles)
         function v = sample(A)
             [~, ~, v] = stack_vortices_3D(y, z, A, Q, cycle_freq, params);
             v = v(:);
         end
+    end
+
+    % The blend itself, from the values at the vertices (columns): c1 and
+    % v2 on their colormaps, weighted by (ω_i/|ω|)^2 of their components
+    % (B.c1, B.c2), the rest BLEND_REST_COLOR
+    function rgb = blend_rgb(obj, c1, wx, wy, wz, v2, B)
+        wx = wx(:); wy = wy(:); wz = wz(:);
+        e = [wx, wy, wz].^2 ./ (wx.^2 + wy.^2 + wz.^2);
+        e(~isfinite(e)) = 0;
+        w1 = e(:, B.c1);
+        w2 = e(:, B.c2);
+        rest = max(1 - w1 - w2, 0);
+        rgb = w1 .* obj.map_to_cmap(c1(:), B.cmap1, B.clim1) + ...
+            w2 .* obj.map_to_cmap(v2(:), B.cmap2, B.clim2) + rest .* obj.BLEND_REST_COLOR;
+        rgb = min(max(rgb, 0), 1);
     end
 
     % Small hidden axes (HandleVisibility off, so the findobj(..., 'axes')
@@ -5837,8 +5840,8 @@ methods (Access = private)
             delete(ax);
         end
         % second colour variable's colorbar (hidden axes, not found above):
-        % only kept on the same "phase avg: 3D plot" axes
-        if ~obj.plot_hold_bool || obj.plot_type ~= obj.plot_types(5) || obj.color_var2 == obj.COLOR_VAR2_NONE
+        % only kept on the same 3D plot axes
+        if ~obj.plot_hold_bool || ~obj.is_blend_plot_type() || obj.color_var2 == obj.COLOR_VAR2_NONE
             delete(findall(plot_panel, 'Type', 'axes', 'Tag', obj.SECOND_CB_AX_TAG));
         end
 
@@ -6007,6 +6010,14 @@ methods (Access = private)
                 [blend_3D, blend_note] = obj.get_blend_setup_3D(use_extrapolated_data, using_time_avg_file);
                 if strlength(blend_note) > 0
                     disp(blend_note)
+                end
+                if ~isempty(blend_3D)
+                    % cache key: no frame or shift (unshifted phase averages)
+                    blend_files = obj.get_current_case();
+                    blend_3D.key = strjoin([stb_name(blend_files), stb_file_stamp(blend_files), blend_3D.var2, ...
+                        string(obj.trim_bool), mat2str(obj.trim_y_bounds), mat2str(obj.trim_z_bounds), ...
+                        string(obj.mirror_bool), mat2str(obj.mirror_center_y), string(obj.filter_bool)], "|");
+                    blend_3D.cache_hit = ~isempty(obj.blend_cache_3D) && obj.blend_cache_3D.key == blend_3D.key;
                 end
                 if ~isempty(blend_3D) && ~blend_3D.cache_hit
                     for blend_var = blend_3D.load_vars
@@ -6917,8 +6928,31 @@ methods (Access = private)
         obj.merged_ext.ax = ax;
         obj.merged_ext.planes = planes;
         obj.merged_ext.N = N;
+        % colorbar split for a second colour variable last time: a fresh
+        % one (as on the 3D plot)
+        if isappdata(ax, 'second_cb_split')
+            delete(findobj(ax.Parent, 'Type', 'colorbar'));
+            rmappdata(ax, 'second_cb_split');
+        end
         setColorBar(ax, params)
         obj.apply_var_colormap(ax, obj.variable_name); % ω_y purple-green
+        % second colour variable: blended vertex colours (RGB), used by
+        % place_merged_ext for every frame; the surface is re-placed by
+        % show_merged_frame below
+        B = [];
+        if isfield(M, 'blend')
+            B = M.blend;
+        end
+        E = obj.merged_ext;
+        E.rgb = [];
+        if ~isempty(B) && ~isempty(E.bl)
+            B = obj.set_blend_colormaps_3D(ax, obj.get_second_cb_axes(ax), B);
+            E.rgb = obj.blend_rgb(E.cdata, E.bl(:,1), E.bl(:,2), E.bl(:,3), E.bl(:,4), B);
+        else
+            B = [];
+        end
+        obj.merged_ext = E;
+        obj.update_second_colorbar(ax, B);
         obj.set_3D_axis_labels(ax, "$x/c$"); % x/c from the robot; LaTeX, along the axes
         % while playing the full reconstructed length (the surface moves),
         % otherwise cropped to where the isosurface ends
@@ -6996,7 +7030,18 @@ methods (Access = private)
             zero = 1;
         end
 
-        key = strjoin([names(:)', stamps(:)', string(obj.variable_name), string(obj.iso_var), ...
+        % second colour variable: its fields are loaded with the planes
+        [B, blend_note] = obj.get_blend_setup_3D(false, false);
+        if strlength(blend_note) > 0
+            disp(blend_note)
+        end
+        if isempty(B)
+            blend_str = "none";
+        else
+            blend_str = B.var2;
+        end
+
+        key = strjoin([names(:)', stamps(:)', string(obj.variable_name), string(obj.iso_var), blend_str, ...
             string(obj.trim_bool), mat2str(obj.trim_y_bounds), mat2str(obj.trim_z_bounds), ...
             string(obj.mirror_bool), mat2str(obj.mirror_center_y), string(obj.filter_bool), ...
             string(obj.floor_bool), sprintf("%.10g", obj.thresh), ...
@@ -7020,7 +7065,7 @@ methods (Access = private)
         for i = 1:numel(types)
             fprintf("Loading %s (%s, %.3f m downstream)\n", case_ids(i), types(i), dists(i));
             [P, miss] = obj.load_merged_plane(plane_cases{i}, var_name, iso_var_name, ...
-                is_transport, transport_pairs, transport_own_vort, zero, flip_sign);
+                is_transport, transport_pairs, transport_own_vort, zero, flip_sign, B);
             if isempty(P)
                 missing(end+1) = case_ids(i) + ": " + miss; %#ok<AGROW>
                 continue
@@ -7050,7 +7095,12 @@ methods (Access = private)
             fprintf("Note: freestream U differs between planes (%s m/s)\n", mat2str(U_all, 3));
         end
 
-        M = struct('key', key, 'planes', planes, 'zero', zero);
+        % second colour variable only if every plane has its fields
+        if ~isempty(B) && any(arrayfun(@(P) isempty(P.F), planes))
+            disp("2nd colour variable: vorticity fields missing on some planes, drawn with the first variable only")
+            B = [];
+        end
+        M = struct('key', key, 'planes', planes, 'zero', zero, 'blend', B);
         obj.merged_3D = M;
     end
 
@@ -7059,10 +7109,13 @@ methods (Access = private)
     % mirror, filter, noise floor and uncertainty mask. P = [] and miss =
     % the missing field if the file doesn't have what's needed.
     function [P, miss] = load_merged_plane(obj, case_files, var_name, iso_var_name, ...
-            is_transport, transport_pairs, transport_own_vort, zero, flip_sign)
+            is_transport, transport_pairs, transport_own_vort, zero, flip_sign, B)
         P = [];
         miss = "";
         vars = ["L","U","num_bins","cycle_freq","z","y"];
+        if ~isempty(B)
+            vars = [vars, B.load_vars]; % second colour variable (P.F)
+        end
         sec_vars = strings(1, 0);
         if strcmp(var_name, obj.LIFT_WX_FIELD)
             vars = [vars, string(obj.get_lift_wx_inputs(false))];
@@ -7125,9 +7178,12 @@ methods (Access = private)
         end
 
         obj.report_fov_dims(y, z, val, d, false);
+        blend_idx = struct('y', [], 'z', [], 'm', []); % for prep_blend_fields_3D
         if obj.trim_bool
             y_idx = find(y(:,1) > obj.trim_y_bounds(1) & y(:,1) < obj.trim_y_bounds(2));
             z_idx = find(z(1,:) > obj.trim_z_bounds(1) & z(1,:) < obj.trim_z_bounds(2));
+            blend_idx.y = y_idx;
+            blend_idx.z = z_idx;
             y = y(y_idx, z_idx);
             z = z(y_idx, z_idx);
             val = val(y_idx, z_idx, :);
@@ -7140,6 +7196,7 @@ methods (Access = private)
             % mirror across the centreline to reconstruct the other side
             % of the wake, the centreline row only once
             y_idx_m = find(y(:,1) > obj.mirror_center_y);
+            blend_idx.m = y_idx_m;
             y = y(y_idx_m, :);
             z = z(y_idx_m, :);
             val = val(y_idx_m, :, :);
@@ -7182,6 +7239,12 @@ methods (Access = private)
         P.zv = z(1,:)';
         P.val = val;
         P.Q = Q;
+        % second colour variable: ω_x, ω_y, ω_z and the variable,
+        % trimmed / mirrored / filtered like val ([] if off or missing)
+        P.F = [];
+        if ~isempty(B)
+            P.F = obj.prep_blend_fields_3D(d, B, plane_idx, blend_idx);
+        end
     end
 
     % Isosurfaces of plot_merged_3D for every frame at once. Frozen flow
@@ -7199,6 +7262,10 @@ methods (Access = private)
             verts = zeros(0, 3);
             faces = zeros(0, 3);
             cdata = zeros(0, 1);
+            % second colour variable: ω_x, ω_y, ω_z and the variable at
+            % the vertices (columns), blended in plot_merged_3D
+            do_blend = isfield(planes, 'F') && ~any(arrayfun(@(P) isempty(P.F), planes));
+            bl = zeros(0, 4);
             vseg = zeros(0, 1);
             fseg = zeros(0, 1);
             n = numel(planes);
@@ -7235,13 +7302,25 @@ methods (Access = private)
                     continue
                 end
                 ci = interp3(Xg, Yg, Zg, Cs, si.vertices(:,1), si.vertices(:,2), si.vertices(:,3));
+                if do_blend
+                    bi = zeros(size(si.vertices, 1), 4);
+                    flds = {P.F.wx, P.F.wy, P.F.wz, P.F.v2};
+                    for kf = 1:4
+                        Fs = permute(obj.phase_interp(flds{kf}, phase), [1 3 2]);
+                        bi(:, kf) = interp3(Xg, Yg, Zg, Fs, si.vertices(:,1), si.vertices(:,2), si.vertices(:,3));
+                    end
+                    bl = [bl; bi]; %#ok<AGROW>
+                end
                 faces = [faces; si.faces + size(verts, 1)]; %#ok<AGROW>
                 verts = [verts; si.vertices]; %#ok<AGROW>
                 cdata = [cdata; ci(:)]; %#ok<AGROW>
                 vseg = [vseg; i * ones(size(si.vertices, 1), 1)]; %#ok<AGROW>
                 fseg = [fseg; i * ones(size(si.faces, 1), 1)]; %#ok<AGROW>
             end
-            E = struct('key', key, 'verts', verts, 'faces', faces, 'cdata', cdata, ...
+            if ~do_blend
+                bl = [];
+            end
+            E = struct('key', key, 'verts', verts, 'faces', faces, 'cdata', cdata, 'bl', bl, 'rgb', [], ...
                 'vseg', vseg, 'fseg', fseg, 'a_c', a_c, 'b_c', b_c, 'lam_c', lam_c, ...
                 'xlims', [planes(1).x, x_end] / planes(1).L, 'keep', true(size(faces, 1), 1), ...
                 'rs_key', "", 'ax', [], 'planes', {planes}, 'N', planes(1).N);
@@ -7269,6 +7348,9 @@ methods (Access = private)
         faces_full = E.faces(inside, :);
         s = struct('vertices', v, 'faces', E.faces(inside & E.keep, :));
         cdata = E.cdata;
+        if isfield(E, 'rgb') && ~isempty(E.rgb)
+            cdata = E.rgb; % two colour variables (plot_merged_3D)
+        end
     end
 
     % Put the surface at phase phi on patch p, with the Remove Small
