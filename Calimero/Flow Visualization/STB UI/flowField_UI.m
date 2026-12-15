@@ -1130,8 +1130,8 @@ methods
         obj.color_var2_dropdown.Tooltip = "Second colour variable on the isosurface, with its own colormap " + ...
             "and the slider below. Each point is coloured by the variable whose vorticity component " + ...
             "the local vorticity points along (ω_x / lift: streamwise, ω_y: spanwise, ω_z: vertical); " + ...
-            "points along the remaining component are grey. The first variable must be ω_x, ω_y, ω_z or lift " + ...
-            "on a different component (other first variables share the colouring with whatever the second doesn't take)";
+            "points along the remaining component are grey. Only when the first variable is ω_x, ω_y, ω_z or lift, " + ...
+            "on a different component from the second (otherwise disabled)";
         obj.color_var2_dropdown.ValueChangedFcn = @(src, event) color_var2_change(src, event, plot_area_panel);
 
         obj.clim2_slider = uislider(obj.color_var2_grid, "range");
@@ -2199,6 +2199,7 @@ methods
         function variable_change(src, ~, plot_panel)
             obj.variable_name = src.Value;
             obj.update_color_limit_slider();
+            obj.update_color_limit_slider2(); % 2nd colour only with a vorticity first variable
             obj.update_plot(plot_panel);
         end
 
@@ -4187,6 +4188,13 @@ methods (Access = private)
         end
         c1 = obj.blend_component(obj.variable_name);
         c2 = obj.blend_component(obj.color_var2);
+        if c1 == 0
+            % no vorticity component to weight it by: the blend would have
+            % no physical meaning
+            note = "2nd colour variable: only with ω_x, ω_y, ω_z or lift as the first variable (not " + ...
+                obj.variable_name + "), drawn with the first variable only";
+            return
+        end
         if c1 == c2
             note = "2nd colour variable: " + obj.color_var2 + " is on the same vorticity component as " + ...
                 obj.variable_name + ", drawn with the first variable only";
@@ -4342,12 +4350,8 @@ methods (Access = private)
         v2 = sample(B.F.v2);
         e = [wx, wy, wz].^2 ./ (wx.^2 + wy.^2 + wz.^2);
         e(~isfinite(e)) = 0;
+        w1 = e(:, B.c1);
         w2 = e(:, B.c2);
-        if B.c1 > 0
-            w1 = e(:, B.c1);
-        else
-            w1 = 1 - w2; % first variable isn't a vorticity component: it takes the rest
-        end
         rest = max(1 - w1 - w2, 0);
         rgb = w1 .* obj.map_to_cmap(c1, B.cmap1, B.clim1) + ...
             w2 .* obj.map_to_cmap(v2, B.cmap2, B.clim2) + rest .* obj.BLEND_REST_COLOR;
@@ -9330,7 +9334,15 @@ methods (Access = private)
         if isempty(obj.clim2_slider) || ~isvalid(obj.clim2_slider)
             return
         end
-        if obj.color_var2 == obj.COLOR_VAR2_NONE
+        % greyed out (choice kept) unless the first variable is a
+        % vorticity component or lift, see get_blend_setup_3D
+        var1_ok = obj.blend_component(obj.variable_name) > 0;
+        if var1_ok
+            obj.color_var2_dropdown.Enable = "on";
+        else
+            obj.color_var2_dropdown.Enable = "off";
+        end
+        if obj.color_var2 == obj.COLOR_VAR2_NONE || ~var1_ok
             obj.clim2_slider.Enable = "off";
             return
         end
