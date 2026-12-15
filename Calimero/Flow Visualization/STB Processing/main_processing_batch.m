@@ -120,7 +120,9 @@ bools.particle = particle_default_opts();
 % SD (lift_before_std.vortY_rate): run = true, only = false,
 % reuse_fit = true, skip_processed = false. The binned run (bin_hr with
 % harmonic_reg = true) is then also the one the particle integrals take
-% the per-frame SDs from.
+% the per-frame SDs from. The same run adds x*w_y (tilt) (lift.vortY_tilt,
+% its BA version and its frame-scatter SE from lift_before_std.
+% vortY_tilt_rate); for its "force: inst" curves run main_inst_lift.
 bools.particle.run  = true;   % true: add the particle processing
 bools.particle.only = false;   % true: only the particle processing (binned files must exist)
 bools.particle.reuse_fit = true;  % true: reuse saved particle fits, only redo the integrals

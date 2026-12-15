@@ -4,6 +4,8 @@ function [lift, drag, integrands] = get_wake_lift(U, L, D, vort_bool, density, o
     %                   (default 0.75; 0 makes it equal lift.vortY)
     % lift.vortY      : omega_y estimate, integral of omega_y only (default)
     % lift.vortY_edge : same plus the tapered window-edge terms
+    % lift.vortY_tilt : omega_y estimate from the x vorticity equation,
+    %                   rate int int (u*omega_y - v*omega_x) dA (no frozen flow)
     %
     % integrands (optional 3rd output): the field each force integrates
     % over the y-z plane, in N/m^2, with the same names (integrands.lift.
@@ -118,6 +120,14 @@ function [lift, drag, integrands] = get_wake_lift(U, L, D, vort_bool, density, o
         % its frame-to-frame SD (lift_before_std.vortY_rate) gives the
         % uncertainty of lift.vortY (hr_curve_uncertainty_frames).
         lift.vortY_rate = 2 * density * U * U * I2(vortY);
+        % Vorticity-tilting rate (N/s): d/dt of the omega_x lift from the
+        % x vorticity equation in the fixed plane, no frozen flow:
+        %   -d/dt int int y*omega_x dA = int int (u*omega_y - v*omega_x) dA
+        % (inviscid; window-edge fluxes dropped, as for lift.vortY). With
+        % u = -U and the v*omega_x term dropped it equals lift.vortY_rate.
+        % Per frame (BA: lift_before_avg.vortY_tilt_rate, its SD for the
+        % band of lift.vortY_tilt, inst_lift_case for "force: inst").
+        lift.vortY_tilt_rate = 2 * density * U * I2(-u .* vortY + v .* vortX);
 
         if ~(isscalar(x))
         % ---- omega_y (spanwise starting/stopping vorticity) estimate ----
@@ -160,6 +170,12 @@ function [lift, drag, integrands] = get_wake_lift(U, L, D, vort_bool, density, o
         rate_raw = U * I2(vortY);
         rate_raw = rate_raw - periodic_mean(rate_raw(:), t, period);
         lift.vortY = 2 * density * U * cumtrapz(t(:), rate_raw(:));
+
+        % tilting form (x*w_y (tilt)): same time integral, rate from the
+        % fields' own u and v instead of -U (see lift.vortY_tilt_rate)
+        rate_tilt = I2(-u .* vortY + v .* vortX);
+        rate_tilt = rate_tilt - periodic_mean(rate_tilt(:), t, period);
+        lift.vortY_tilt = 2 * density * U * cumtrapz(t(:), rate_tilt(:));
 
         total = lift_wx + lift_vel_diff;
         else

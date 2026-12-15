@@ -12,12 +12,15 @@ function LF = inst_lift_case(PIV_case_name, save_filepath_local, version, opts)
 % then get_wake_lift. Two numbers per frame:
 %   lift.vortX      y*omega_x lift (N)               the value of the lift
 %   lift.vortY_rate 2*rho*U^2 * int int omega_y dA   its time derivative (N/s)
+%   lift.vortY_tilt_rate  2*rho*U * int int (u*omega_y - v*omega_x) dA,
+%                   the same derivative from the x vorticity equation (N/s)
 % phaseAvg_UI fits curves through these, wingbeat by wingbeat
 % (inst_lift_wingbeats).
 %
 % The result is appended to the case's shared file (stb_file_paths) as
 %   lift_frames.vortX       1 x num_images (N), frame order (vc7 k = frame k)
 %   lift_frames.vortY_rate  1 x num_images (N/s)
+%   lift_frames.vortY_tilt_rate  1 x num_images (N/s)
 %   lift_frames.unc_mask    [ny nz] mask used ([] = none)
 %   lift_frames.mask_source where the mask came from
 %   lift_frames.method      binned method whose mask was used
@@ -87,9 +90,11 @@ function LF = inst_lift_case(PIV_case_name, save_filepath_local, version, opts)
     LF = struct();
     LF.vortX = nan(1, num_images);
     LF.vortY_rate = nan(1, num_images);
+    LF.vortY_tilt_rate = nan(1, num_images);
     for c = 1:numel(chunks)
         LF.vortX(chunks{c}) = R{c}.vortX;
         LF.vortY_rate(chunks{c}) = R{c}.vortY_rate;
+        LF.vortY_tilt_rate(chunks{c}) = R{c}.vortY_tilt_rate;
     end
     LF.unc_mask = mask;
     LF.mask_source = mask_source;
@@ -128,6 +133,7 @@ function out = chunk_lift(file_path, nondim, U, L, frames, RPCA, bounds, mask, s
     n = numel(frames);
     out.vortX = reshape(mean(reshape(lift.vortX, [], n), 1, "omitnan"), 1, []);
     out.vortY_rate = reshape(mean(reshape(lift.vortY_rate, [], n), 1, "omitnan"), 1, []);
+    out.vortY_tilt_rate = reshape(mean(reshape(lift.vortY_tilt_rate, [], n), 1, "omitnan"), 1, []);
 end
 
 % The mask the method's phase-averaged forces used: saved in its integral
