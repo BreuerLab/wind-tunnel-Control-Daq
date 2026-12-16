@@ -27,6 +27,7 @@ classdef phaseAvg_UI < handle
         % version (u*w = lift_vel, (u-U)*u = drag_vel included)
         HR_BAND_FORCE_NAMES = ["lift.vortX", "drag.tot", "drag.vortY", "drag.vortZ", "lift_vel", "drag_vel"];
         NUM_VARS = 4; % variables plotted at once (Variables panel)
+        CASE_LINE_STYLES = ["-", "--", ":", "-."]; % per case, when cases and variables both vary
         % points per wingbeat the "force: inst" fits are drawn with
         INST_EVAL_POINTS = 200;
         cur_types = ["flexible";"UP_one_flexible";"UP_two_flexible"];
@@ -2544,6 +2545,16 @@ methods (Access = private)
         end
     end
 
+    % Line style of a case (its place in the selection) when cases and
+    % variables are both plotted
+    function line_style = get_case_line_style(obj, cur_sel)
+        line_style = "-";
+        k = find(string(obj.selection) == string(cur_sel), 1);
+        if ~isempty(k)
+            line_style = obj.CASE_LINE_STYLES(mod(k - 1, numel(obj.CASE_LINE_STYLES)) + 1);
+        end
+    end
+
     function line_style = get_index_line_style(obj, index)
         linestyles = ["-", "--", ":", "-."];
         if isempty(obj.inds)
@@ -3208,9 +3219,17 @@ methods (Access = private)
         color_params.selection_names = string(obj.selection);
         color_params.selection_colors = selection_colors;
         % One case: the variables are told apart by colour (no markers).
-        % Several cases: colour shows the case, markers the variable.
+        % Several cases: markers (Markers On) also mark the variable.
         color_params.single_case = length(obj.selection) <= 1;
-        color_params.by_variable = color_params.single_case && length(obj.inds) > 1;
+        % Styling: whatever varies on its own is told apart by colour alone
+        % (cases, or variables of one case). When cases AND variables both
+        % vary, colour shows the variable (the same colour as in a single-
+        % case plot) and line style the case (get_case_line_style).
+        color_params.by_variable = length(obj.inds) > 1;
+        color_params.case_line_styles = ~color_params.single_case && length(obj.inds) > 1;
+        if color_params.case_line_styles && length(obj.selection) > numel(obj.CASE_LINE_STYLES)
+            disp("More than " + numel(obj.CASE_LINE_STYLES) + " cases with several variables: line styles repeat")
+        end
         color_params.variable_colors = obj.get_default_selection_colors(length(obj.inds));
 
         align_plot_bool = obj.align_bool &&...
@@ -4406,8 +4425,12 @@ methods (Access = private)
             if dual_plot
                 if plot_idx == 1, yyaxis(a, 'left'); else, yyaxis(a, 'right'); end
             end
+            inst_style = '-';
+            if isfield(color_params, 'case_line_styles') && color_params.case_line_styles
+                inst_style = char(obj.get_case_line_style(cur_sel)); % cases and variables both vary
+            end
             h = plot(a, time, V, 'Color', line_color, 'LineWidth', 0.5, ...
-                'LineStyle', '-', 'Marker', 'none', 'HandleVisibility', 'off');
+                'LineStyle', inst_style, 'Marker', 'none', 'HandleVisibility', 'off');
             h(1).HandleVisibility = 'on';
             h(1).DisplayName = legend_entry;
             if ~isempty(ref)
@@ -4497,8 +4520,9 @@ methods (Access = private)
             if has_line_style
                 line.LineStyle = char(plot_options.line_style);
                 line_h.LineStyle = char(plot_options.line_style);
-            elseif ~isscalar(obj.inds)
-                line_style = obj.get_index_line_style(index);
+            elseif isfield(color_params, 'case_line_styles') && color_params.case_line_styles
+                % cases and variables both vary: line style = case
+                line_style = obj.get_case_line_style(cur_sel);
                 line.LineStyle = char(line_style);
                 line_h.LineStyle = char(line_style);
             end
