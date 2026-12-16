@@ -2934,6 +2934,92 @@ methods (Access = private)
         colors = colors(1:num_selections);
     end
 
+    % Colours for a selection that holds the same case (type, amplitude,
+    % frequency and processing variant) at several downstream positions:
+    % each such case gets one ColorBrewer single-hue sequential scheme
+    % (colorbrewer2.org, 9-class), its positions shades of it from light
+    % (upstream, x1) to dark (downstream, x5). Single-hue ramps differ in
+    % lightness, so they stay distinct for colour-blind viewers; the
+    % palest classes are skipped so every line shows on white. Cases at one
+    % position only get the scheme's mid-dark shade. Returns hex strings
+    % (one per selection) or strings(0, 1) when no case is repeated across
+    % positions (the usual colours apply then).
+    function colors = get_position_shade_colors(~, selection)
+        colors = strings(0, 1);
+        selection = string(selection(:));
+        n_sel = numel(selection);
+        if n_sel < 2
+            return
+        end
+
+        % group key: the name without its position prefix (x1_ ... x5_,
+        % MPS_, UP_one_, UP_two_); position rank for the shade order
+        keys = strings(n_sel, 1);
+        rank = zeros(n_sel, 1);
+        has_pos = false(n_sel, 1);
+        for i = 1:n_sel
+            prefix = get_downstream_prefix(selection(i), true);
+            has_pos(i) = strlength(prefix) > 0;
+            keys(i) = extractAfter(selection(i), strlength(prefix));
+            pos = erase(prefix, "_");
+            if startsWith(pos, "x")
+                rank(i) = str2double(extractAfter(pos, 1));
+            elseif pos == "UP_two"
+                rank(i) = -2;
+            elseif pos == "UP_one"
+                rank(i) = -1;
+            elseif pos == "MPS"
+                rank(i) = 100;
+            end
+        end
+        [uniq_keys, ~, grp] = unique(keys, "stable");
+        counts = accumarray(grp, 1);
+        if ~any(counts > 1 & accumarray(grp, double(has_pos)) > 1)
+            return % no case repeated across positions
+        end
+
+        % ColorBrewer 9-class single-hue sequential schemes, light -> dark,
+        % in the order cases use them (blue / orange first: the most
+        % distinct pair for every kind of colour blindness)
+        schemes = {
+            ["#f7fbff" "#deebf7" "#c6dbef" "#9ecae1" "#6baed6" "#4292c6" "#2171b5" "#08519c" "#08306b"] % Blues
+            ["#fff5eb" "#fee6ce" "#fdd0a2" "#fdae6b" "#fd8d3c" "#f16913" "#d94801" "#a63603" "#7f2704"] % Oranges
+            ["#fcfbfd" "#efedf5" "#dadaeb" "#bcbddc" "#9e9ac8" "#807dba" "#6a51a3" "#54278f" "#3f007d"] % Purples
+            ["#f7fcf5" "#e5f5e0" "#c7e9c0" "#a1d99b" "#74c476" "#41ab5d" "#238b45" "#006d2c" "#00441b"] % Greens
+            ["#ffffff" "#f0f0f0" "#d9d9d9" "#bdbdbd" "#969696" "#737373" "#525252" "#252525" "#000000"] % Greys
+            ["#fff5f0" "#fee0d2" "#fcbba1" "#fc9272" "#fb6a4a" "#ef3b2c" "#cb181d" "#a50f15" "#67000d"] % Reds
+            };
+
+        colors = strings(n_sel, 1);
+        for g = 1:numel(uniq_keys)
+            members = find(grp == g);
+            [~, order] = sort(rank(members));
+            members = members(order);
+            scheme = schemes{mod(g - 1, numel(schemes)) + 1};
+            n = numel(members);
+            % classes 4-9 (1-based) of the scheme: classes 1-3 are too pale
+            % to read on white. 1 shade: class 7; 2: 5 and 8.
+            if n == 1
+                cls = 7;
+            elseif n == 2
+                cls = [5 8];
+            else
+                cls = linspace(4, 9, n);
+            end
+            rgb = zeros(numel(scheme), 3);
+            for c = 1:numel(scheme)
+                h = char(scheme(c));
+                rgb(c, :) = [hex2dec(h(2:3)), hex2dec(h(4:5)), hex2dec(h(6:7))];
+            end
+            % more than 6 positions: between classes, interpolated
+            shades = interp1(1:numel(scheme), rgb, cls(:));
+            for k = 1:n
+                v = round(shades(k, :));
+                colors(members(k)) = sprintf("#%02x%02x%02x", v(1), v(2), v(3));
+            end
+        end
+    end
+
     function color = get_curve_color(obj, cur_sel, color_params, index)
         color = [0 0 0];
 
@@ -3108,6 +3194,13 @@ methods (Access = private)
         end
 
         selection_colors = obj.get_default_selection_colors(length(obj.selection));
+        % Same case at several downstream positions: shades of one hue
+        % per case, ordered by position (get_position_shade_colors)
+        shade_colors = obj.get_position_shade_colors(obj.selection);
+        if ~isempty(shade_colors)
+            selection_colors = shade_colors;
+            use_selection_colors = true;
+        end
         color_params.uniq_freqs = uniq_freqs;
         color_params.uniq_amps = uniq_amps;
         color_params.colors = colors;
